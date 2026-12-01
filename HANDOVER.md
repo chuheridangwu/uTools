@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-11-26** · 代码基线 `47f9a8a` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-01** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -19,7 +19,7 @@
 ## 1. 硬性约定(每次改动都必须做,不要等用户提醒)
 
 1. `npm run type-check` → **0 错误**;
-2. `npm run build` → **必须跑**,`vue-tsc` 不做模板 codegen,模板编译崩溃只在 build 阶段暴露;
+2. `npm run build` → **必须跑**,`vue-tsc` 不做模板 codegen,模板编译崩溃只在 build 阶段暴露;要发版时跑 `npm run verify`(build + dist 产物自检);
 3. `git add` → `git commit -m "<中文一句话>"`(`feat: …` / `fix: …` / `docs: …`)→ `git push origin main`;
 4. **汇报 commit hash**(用户明确要求每次显式给出)。
 
@@ -48,6 +48,7 @@ npm install
 npm run dev        # http://localhost:5199(端口固定,server.host: true)
 npm run build      # type-check + 生产构建
 npm run type-check # 仅 vue-tsc --noEmit
+npm run verify     # build + dist 产物自检(入口 / manifest / sw.js / 图标 / assets)
 npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 ```
 
@@ -239,6 +240,7 @@ src/
     AddAppPage.vue               # 手动添加网站
     AppWindow.vue                # 浮层窗口(teleport to body)
     AppIcon.vue                  # 统一图标:favicon → emoji → EP 图标 → 首字
+  components/AppErrorBoundary.vue # ★ 组件级错误边界(渲染/生命周期/事件异常 → 重试)
   router/index.ts                # import.meta.glob 动态路由 + ?p= query 深链接
   services/supabase.ts           # Supabase 客户端(动态加载;未配置 env 返回 null)
   utils/zip.ts                   # 纯前端 ZIP 打包(在线解压 / PDF 转图片 / PDF 工具箱 / 批量处理共用)
@@ -246,10 +248,13 @@ src/
   styles/desktop-pages.css       # 整页共用样式(--zt-* 变量,亮/暗两套)
   views/apps/*.vue               # 桌面应用视图
   views/*.vue                    # 31 个路由工具视图 + Home
+scripts/verify-dist.mjs          # npm run verify 的 dist 自检(入口 / manifest / sw.js / 资源)
+scripts/gen-icons.mjs            # PWA 图标生成(零依赖)
 ```
 
 关键设计(改动前必读):
 - **目录是静态的,状态只存「用户选了哪些 key」**。所以新增应用后,老用户刷新就能在商店看到,不会出现一次性快照永不过期的问题。
+- **懒加载视图外面统一包 `AppErrorBoundary`**:新增整页 / 浮层入口时不要再裸放 `<router-view>` 或 `<component :is>`,否则一个组件崩溃会连带整站白屏。
 - **目录三态**:已添加 `desktopIds` / 已隐藏 `hiddenIds`(可恢复)/ 未添加(仅商店可见)。
 - **`items` 由目录实时派生**,不要在 store 里缓存应用元数据。
 - 深链接与路径:整页应用用真实路径(工具 path / 桌面应用 `/app/<key>`,见 `router/index.ts`),面板用 `?p=` query;**不要 `window.history.replaceState`**。
@@ -681,6 +686,12 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **窗口交互**:`AppWindow.vue` 双击标题栏 / 绿灯 / 右上角按钮最大化,按应用持久化(`utools_win-max`),切换应用时重置内容滚动;`.win-body` 加 `overscroll-behavior: contain`。
 - **验证**:CDP 模拟 390×844 实测首页(4 列、无横向溢出)、商店(单列、搜索框 354px)、应用窗口(390×844 全屏)、经典抽屉(隐藏 -264 → 打开 none,导航可见)、`/json-viewer` 返回按钮与标题不重叠;桌面 1000×700 网格 8 列不变;`type-check` / `build` 通过,无 console error。
 
+### 2026-12-01 · 组件级错误边界 + `npm run verify`(工程健壮性)
+
+- **错误边界**:新增 `src/components/AppErrorBoundary.vue`,用 `onErrorCaptured` 捕获子树渲染 / 生命周期 / 事件异常,就地显示错误信息与「重试」(浮层应用额外提供「关闭窗口」);`reset-key` 在路由 / appKey 变化时自动复位。App.vue 的两处 `router-view`、AppWindow 的内容区都已包裹,单个应用崩溃不再白屏整站。返回 `false` 阻止冒泡,避免与 `main.ts` 全局 `errorHandler` 重复记录。
+- **产物自检**:新增 `scripts/verify-dist.mjs`(零依赖)与 `npm run verify` = `build` + 检查 `dist/index.html`(挂载点 / 资源引用 / 无 `/src/main.ts`)、`manifest.webmanifest`(字段 / 图标文件存在)、`sw.js`(版本戳已替换、含 `SKIP_WAITING`)、`assets`(js ≥ 10、css ≥ 1)、`icons`(≥ 2 个 png)。顺手修掉一个误判:sw.js 注释里仍会出现 `__BUILD_ID__` 字样,检查只认 `VERSION = 'utools-__BUILD_ID__'`。
+- **验证**:临时探针页(构建后已删除)在 dev 下渲染抛错 → 出现「「探针应用」加载出错」+ 原始错误信息 + 重试按钮;点重试后子树恢复;桌面首页 15 个图标、待办清单浮层(6 个可交互节点)、`/json-viewer` 整页均无错误边界误伤;`npm run verify` 5 项全过,无 console error(仅探针有意抛出的一条)。
+
 ---
 
 ## 9. 下次接手推荐动作
@@ -689,4 +700,4 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② `xlsx` 是否换 `exceljs`;③ 两组同名应用是否改名;④ pinia 4 / vue-router 5 / TypeScript 7 大版本升级。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级、组件级错误边界 + `npm run verify`)按用户意愿排期。没有新需求时不要自行开新应用。
+5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 组件级错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级)按用户意愿排期。没有新需求时不要自行开新应用。

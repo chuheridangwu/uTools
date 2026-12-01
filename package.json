@@ -9,6 +9,7 @@
     "build:vite": "vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
+    "verify": "npm run build && node scripts/verify-dist.mjs",
     "icons": "node scripts/gen-icons.mjs"
   },
   "keywords": [

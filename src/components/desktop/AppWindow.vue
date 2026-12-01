@@ -11,6 +11,7 @@ import { useDesktopStore } from '@/stores/desktop'
 import { CATALOG_MAP } from '@/config/appCatalog'
 import { TOOL_MAP } from '@/config/tools'
 import { storage } from '@/utils/common'
+import AppErrorBoundary from '@/components/AppErrorBoundary.vue'
 
 const props = defineProps<{ visible: boolean; appKey: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -113,7 +114,13 @@ watch(() => [props.visible, props.appKey] as const, async ([v, key]) => {
           </div>
           <div ref="winBody" class="win-body">
             <div v-if="loading" class="win-loading">加载中…</div>
-            <component :is="resolved" v-else-if="resolved" />
+            <!-- 应用崩溃时只替换窗口内容,标题栏与关闭按钮仍可用 -->
+            <AppErrorBoundary v-else-if="resolved" :title="title" compact :reset-key="appKey">
+              <component :is="resolved" />
+              <template #actions>
+                <el-button size="small" @click="emit('close')">关闭窗口</el-button>
+              </template>
+            </AppErrorBoundary>
             <div v-else class="win-loading">应用不存在</div>
           </div>
         </div>

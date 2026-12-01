@@ -16,6 +16,7 @@ import { TOOL_MAP, TOOLS } from '@/config/tools'
 import { STORAGE_ERROR_EVENT } from '@/utils/common'
 import { pwaUpdateAvailable, applyPwaUpdate } from '@/utils/pwa'
 import DesktopHome from '@/components/desktop/DesktopHome.vue'
+import AppErrorBoundary from '@/components/AppErrorBoundary.vue'
 
 /** 工具总数(供状态栏展示) */
 const TOOLS_COUNT = TOOLS.length
@@ -118,7 +119,10 @@ onBeforeUnmount(() => {
       <button class="dt-back" title="返回" @click="goBack">
         <el-icon :size="18"><ArrowLeft /></el-icon>
       </button>
-      <router-view />
+      <!-- 单个工具页崩溃时只替换内容区,保留返回按钮 -->
+      <AppErrorBoundary :reset-key="route.fullPath">
+        <router-view />
+      </AppErrorBoundary>
     </div>
 
     <!-- 桌面模式:全屏桌面导航(找Tab 式) -->
@@ -181,11 +185,13 @@ onBeforeUnmount(() => {
 
       <!-- 主内容 -->
       <main class="app-content">
-        <router-view v-slot="{ Component }">
-          <transition name="fade" mode="out-in">
-            <component :is="Component" />
-          </transition>
-        </router-view>
+        <AppErrorBoundary :reset-key="route.fullPath">
+          <router-view v-slot="{ Component }">
+            <transition name="fade" mode="out-in">
+              <component :is="Component" />
+            </transition>
+          </router-view>
+        </AppErrorBoundary>
       </main>
 
       <!-- 底部状态栏 -->

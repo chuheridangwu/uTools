@@ -12,6 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     AddAppPage: typeof import('./../components/desktop/AddAppPage.vue')['default']
+    AppErrorBoundary: typeof import('./../components/AppErrorBoundary.vue')['default']
     AppIcon: typeof import('./../components/desktop/AppIcon.vue')['default']
     AppWindow: typeof import('./../components/desktop/AppWindow.vue')['default']
     CommandPalette: typeof import('./../components/CommandPalette.vue')['default']

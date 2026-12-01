@@ -99,8 +99,15 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 > 首屏 JS 由旧策略的 **3.4MB → 1.5MB → 0.9MB**。`index.html` 只 preload `index` / `vendor-core` / `_commonjsHelpers` + 1 个 CSS(2026-11-26 复测首屏 JS 0.94MB = 520 + 421KB + 755B;入口 chunk 随功能增加从 486KB 涨到 520KB)。旧 `manualChunks` 把所有 node_modules 塞进单个 `vendor`,导致 jspdf / mqtt / papaparse 这些只被懒加载视图使用的库也被首屏预加载。**新增第三方库时不要再回到「统一 vendor」写法**。
 >
 > Element Plus 已改为按需引入(`unplugin-vue-components` + `unplugin-element-plus`),不再有 `vendor-ui`;`manualChunks` 必须保留 `onlyExplicitManualChunks: true`,否则入口会静态引用手动 chunk 里的 CJS helper,把 `vendor-markdown` 拖进首屏(踩过一次)。2026-12-01 起 highlight.js 改为 `src/utils/highlight.ts` 按需注册常用语言,`vendor-markdown` 1.03MB → 197KB。
+>
+> **2026-12-01 最新一次构建复核**:`index` 528.82KB(gzip 171.30KB)、`vendor-core` 419.39KB(gzip 184.76KB),首屏仍约 0.95MB;`OfficeViewer` 因 `xlsx → exceljs` 由 529KB 涨到 **1,134.65KB**(gzip 329.33KB,懒加载,只在打开 Office 预览时下载);`PdfToolkit` 549.64KB、`pdf` 450.84KB、`ImageToPdf` 392.29KB,均为懒加载。
 
 ### 3.3 最近一次交付
+
+**2026-12-01 最近三批**(细节见第 8 节 `e868bba` / `c63b8eb` / `4d36d40`):
+- **`4d36d40` 本地长任务统一进度**:`utils/taskProgress.ts` + `components/TaskProgress.vue` 右下角浮层;`utils/zip.ts` 新增 `buildZipAsync()`;接入图片转换/压缩/批量处理、GIF、图片转 PDF、PDF 工具箱、PDF 转图片、长图拼接、CSV、在线解压。CDP 实测 20MB / 40 文件 ZIP 解压 + 重打包,`unzip -t` 校验通过;10 个页面 0 console error。
+- **`c63b8eb` vue-router 5 + 上传进度**:`vue-router ^5.6.0`,仍用集中式路由表;`utils/upload.ts` 的 `sendWithProgress()`(XHR 上传进度 + `AbortSignal`),API 测试器 multipart 上传显示百分比,JSON / 文本仍走 fetch。6MB 限速上传采样 2%→99%,中途取消正常。
+- **`e868bba` ExcelJS / 改名 / pinia 4**:`xlsx → exceljs`(放弃 `.xls`),OfficeViewer chunk 529KB → 1.13MB(懒加载);两组同名应用改名;pinia 4.1.0。
 
 **稳定性 / PWA / 搜索 / 文件哈希**(2026-12-01,本轮):
 - 路由 `afterEach` 动态设置 `document.title`(工具页不再统一显示站点名);`router.onError` 对发版后懒加载 chunk 404 自动刷新一次,`sessionStorage` 标记防循环。
@@ -243,7 +250,10 @@ src/
   components/AppErrorBoundary.vue # ★ 组件级错误边界(渲染/生命周期/事件异常 → 重试)
   router/index.ts                # import.meta.glob 动态路由 + ?p= query 深链接
   services/supabase.ts           # Supabase 客户端(动态加载;未配置 env 返回 null)
-  utils/zip.ts                   # 纯前端 ZIP 打包(在线解压 / PDF 转图片 / PDF 工具箱 / 批量处理共用)
+  utils/zip.ts                   # 纯前端 ZIP 打包 / 读取(在线解压 / PDF 转图片 / PDF 工具箱 / 批量处理共用;长任务用 buildZipAsync)
+  utils/upload.ts                # XHR 上传进度 sendWithProgress(仅 multipart 文件上传,支持 AbortSignal)
+  utils/taskProgress.ts          # ★ 本地长任务进度状态 useTaskProgress(begin / update / setDetail / finish)
+  components/TaskProgress.vue    # ★ 右下角进度浮层(确定 / 不确定进度),配合 useTaskProgress 使用
   utils/pwa.ts                   # Service Worker 注册 + 「发现新版本 / 立即刷新」
   styles/desktop-pages.css       # 整页共用样式(--zt-* 变量,亮/暗两套)
   views/apps/*.vue               # 桌面应用视图
@@ -322,6 +332,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
   - `desktop-state` 不启用本地优先(保持新设备云端优先),避免默认布局覆盖云端;空数组 / 空对象视为「无内容」,同样让云端数据落下。
   - 验证方式:esbuild 打包 `stores/sync.ts` + 假 localStorage / 假 Supabase,覆盖 7 个场景(本地补推、空本地采用云端、云端无行、未登录改动、云端更新、本地较新、desktop-state 云端优先)全部通过。**仍未用真实 Supabase 账号做过端到端登录验证**,下次有账号时补一次。
 - **Excel 解析已从 SheetJS `xlsx@0.18.5` 换成 `exceljs@4.4.0`**(2026-12-01):消除「原型污染 / ReDoS、npm 无修复」的 high 告警;`.xlsx / .xlsm` 正常,旧版 `.xls` 不再支持并提示另存。代价是 OfficeViewer 懒加载 chunk 529KB → 1134KB(gzip 172KB → 329KB),只在打开该页时加载。`zip.ts` 只处理 xlsx 内部的 ZIP 媒体,不依赖解析库。
+- **长任务进度已覆盖主要文件处理,仍有三处可补(非缺陷,按需再做)**:OfficeViewer 导出超大工作表 CSV / JSON(同步双层循环)、IdPhoto 自动抠图(同步像素循环,已有 `v-loading`)、JsonViewer / JsonGenerator 超大 JSON 解析。这三处只能做「先让出一帧 + 不确定进度条」,没有真实百分比;单图类(九宫格、水印、裁剪)实测很快,不接。
 - 依赖大版本升级:pinia 2.3.1 → **4.1.0 已完成**(2026-12-01);**vue-router 4.6.5 → 5.6.0 已完成**(2026-12-01,v5 只是把 `unplugin-vue-router` 并入核心,运行时无破坏性变更,peer 要求的 vue ≥3.5.34 / vite ≥7.3.0 / pinia ≥4.0.2 都已满足);**TypeScript 7 仍未做**(原生 Go 编译器,`typescript@7` 只暴露 `./unstable/*` API,`vue-tsc@3.3` 依赖的经典 JS API 尚不兼容,升级后 `type-check` 很可能直接不可用,需等 vue-tsc 官方适配)。
 - 全仓库另有 7 处模板 `placeholder` 含 `://`(`AddAppPage.vue` ×2、`QrcodeTool.vue`、`ApiTester.vue` ×2、`UrlParser.vue`、`WebSocketTest.vue`),当前不报错;若再出现 `fd313bd` 那类 TS2339,改成 `:placeholder="常量"` 即可。
 - 目录里的**两组同名应用已改名**(2026-12-01,用户确认):`text-counter`「文本统计」→ **字数统计**(路由工具,文本工具);`text-stats`「文本统计」→ **文本分析**(桌面应用,效率工具);`color-tool`「颜色工具」→ **颜色取色与对比度**(路由工具,图片工具);`color-toolkit`「颜色工具」→ **配色助手**(桌面应用,设计资源)。只改显示名与页面标题,key / 路由 / 桌面图标不动。
@@ -355,6 +366,9 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 23. **`innerHTML` 动态生成的节点拿不到 scoped 的 `data-v` 属性**:样式全部失效、只剩继承色(表现为「语法高亮不生效」)。必须写成 `.父容器 :deep(.子元素)`;`::before` / `::after` 也一样要放进 `:deep()` 里。已在 `JsonViewer.vue` 踩过。
 24. **`v-if` / `v-else-if` 切换出来的元素,在同一个 tick 里 `ref` 还是 `null`**:解析完立刻 `renderTarget()` 会拿到旧 DOM 或 null(表现为「点了示例结果区是空的」)。要 `void nextTick(renderTarget)`。
 25. **接入云同步的键必须经 `utils/common.ts` 的 `storage.set` 写入**:直接 `localStorage.setItem` 不会派发 `utools:ls-mutated`,`stores/sync.ts` 收不到变更、永远不会推送(待办 / 便签 / 记账曾因此不推送,2026-12-01 已全部改走 `storage.set`)。`storage.set` 会自动加 `utools_` 前缀,所以传给它的键名不要再带前缀。
+26. **长任务进度浮层必须在阻塞计算前让出一帧**:`task.begin()` 后若立刻进入同步 `for` 循环 / `canvas.toBlob()` / 大数组 `map`,Vue 的 DOM 更新还没渲染,进度条要等任务结束才出现。正确写法是 `begin()` → `await new Promise(r => requestAnimationFrame(r))` → 再计算。已在 `CsvViewer`、`ImageStitch` 导出里处理。
+27. **多文件 ZIP 打包一律用 `buildZipAsync()`**:同步 `buildZip()` 在大文件上会占满主线程,按钮 loading / 进度浮层都不会动(假死)。`buildZipAsync()` 逐条目让出并回报进度;只在确实不需要进度的小数据场景保留同步版。
+28. **`TaskProgress` 固定 `z-index: 2200`**:页面自建全屏遮罩时不要把 z-index 设得比它高,否则进度被盖住(如 `PdfToolkit` 的 `busy-mask` 用 2000)。同一页面同时用两种遮罩时,优先合并成一个。
 
 ---
 
@@ -713,7 +727,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **通用能力**:新增 `src/utils/taskProgress.ts`(`useTaskProgress`:begin / update / setDetail / finish)与 `src/components/TaskProgress.vue`(右下角浮层,支持确定 / 不确定进度、百分比与明细),固定浮层不遮挡操作;`src/utils/zip.ts` 新增 `buildZipAsync()`,逐条目让出主线程并回报进度,原同步 `buildZip()` 保留给无需进度的场景。
 - **接入范围**:图片格式转换(读取 / 全部转换 / 全部下载)、图片压缩(多图聚合百分比)、图片批量处理、GIF 制作(绘制 + 编码两阶段)、图片转 PDF(逐张)、PDF 工具箱(合并 / 逐页缩略图 / 拆分 / 水印页码 / 压缩)、PDF 转图片(读取 + 打包)、长图拼图(导出大图,不确定进度)、CSV 查看器(>1MB 解析,不确定进度)、在线解压(解压已有进度;打包导出改为逐文件进度)、图片 / PDF 打包 ZIP 全部改为异步让出。
 - **设计取舍**:单张、一闪而过的操作不弹进度(如图片格式转换仅在多张时显示);本地解析类(Office 查看器)沿用原有 `v-loading` 文案;菜单元数据不变,仅补充 README 技术要点与本文件。
-- **验证**:`type-check` 0 错误、`npm run build` 通过;长任务浮层使用 `el-progress`(确定 / 不确定两种形态),不引入新依赖。
+- **验证**:`type-check` 0 错误、`npm run build` 与 `npm run verify`(5 项)通过;CDP 实测 20MB / 40 文件 ZIP 完整解压,重新打包显示「正在打包 40%」,导出 ZIP 经 `unzip -t` 校验无错误;10 个相关页面逐一打开 0 console error,图片压缩 / 在线解压浮层窗口正常挂载。
 
 ---
 
@@ -723,4 +737,5 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② TypeScript 7 升级(2026-12-01 已完成 `xlsx → exceljs`、同名应用改名、pinia 4、vue-router 5;TS 7 需等 `vue-tsc` 支持原生 API)。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 大版本升级仅剩 TypeScript 7(等 `vue-tsc` 支持 TS 7 原生 API 后再排期)。没有新需求时不要自行开新应用。
+5. **新增 / 改动耗时文件操作时,顺手接进度**:能拿到「已完成 / 总数」就用 `useTaskProgress()` + `<TaskProgress v-bind="task.state" />` 按条数推进;拿不到就先 `await requestAnimationFrame` 让出一帧,再用不确定进度;多文件 ZIP 用 `buildZipAsync()`;真正上传服务器才用 `utils/upload.ts` 的 `sendWithProgress()`。单张 / 瞬时操作不要弹,避免打扰。
+6. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 错误边界 / 长任务进度 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 大版本升级仅剩 TypeScript 7(等 `vue-tsc` 支持 TS 7 原生 API 后再排期)。没有新需求时不要自行开新应用。

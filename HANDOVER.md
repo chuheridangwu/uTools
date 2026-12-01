@@ -106,6 +106,7 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 ### 3.3 最近一次交付
 
 **2026-12-01 最近三批**(细节见第 8 节 `e868bba` / `c63b8eb` / `4d36d40`):
+- **PDF 转图片「第一次选文件没反应」修复**:`PdfToImage.vue` 原来自己 `new Worker` + `GlobalWorkerOptions.workerPort`,首个 `GetDocRequest` 在 worker 就绪前发出会丢,必须再选一次才生效;改为与 `PdfToolkit` 一致的 `pdfWorker.ts?worker&url` + `workerSrc`,并在解析阶段显示「正在解析 PDF…」。CDP 实测首次选择 216ms 出 3 页。
 - **`4d36d40` 本地长任务统一进度**:`utils/taskProgress.ts` + `components/TaskProgress.vue` 右下角浮层;`utils/zip.ts` 新增 `buildZipAsync()`;接入图片转换/压缩/批量处理、GIF、图片转 PDF、PDF 工具箱、PDF 转图片、长图拼接、CSV、在线解压。CDP 实测 20MB / 40 文件 ZIP 解压 + 重打包,`unzip -t` 校验通过;10 个页面 0 console error。
 - **`c63b8eb` vue-router 5 + 上传进度**:`vue-router ^5.6.0`,仍用集中式路由表;`utils/upload.ts` 的 `sendWithProgress()`(XHR 上传进度 + `AbortSignal`),API 测试器 multipart 上传显示百分比,JSON / 文本仍走 fetch。6MB 限速上传采样 2%→99%,中途取消正常。
 - **`e868bba` ExcelJS / 改名 / pinia 4**:`xlsx → exceljs`(放弃 `.xls`),OfficeViewer chunk 529KB → 1.13MB(懒加载);两组同名应用改名;pinia 4.1.0。
@@ -371,6 +372,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 27. **多文件 ZIP 打包一律用 `buildZipAsync()`**:同步 `buildZip()` 在大文件上会占满主线程,按钮 loading / 进度浮层都不会动(假死)。`buildZipAsync()` 逐条目让出并回报进度;只在确实不需要进度的小数据场景保留同步版。
 28. **`TaskProgress` 固定 `z-index: 2200`**:页面自建全屏遮罩时不要把 z-index 设得比它高,否则进度被盖住(如 `PdfToolkit` 的 `busy-mask` 用 2000)。同一页面同时用两种遮罩时,优先合并成一个。
 29. **`package-lock.json` 要按 Cloudflare 的 npm 10 生成**:本地 npm 11 生成的 lock 可能把 dev 版 `unplugin@2.3.11` 提升到顶层、prod 版 `3.7.0` 嵌套;Cloudflare 的 `npm ci`(npm 10)会报 `Missing: unplugin@3.7.0 from lock file`。修法:`npx -y npm@10.9.2 install --package-lock-only`,再 `npx -y npm@10.9.2 ci --dry-run` 验证。2026-12-01 因 vue-router 5 引入 `unplugin@3.7.0` 踩过一次。
+30. **pdf.js 的 worker 只用 `pdfWorker.ts?worker&url` + `GlobalWorkerOptions.workerSrc`,不要自己 `new Worker` + `workerPort`**:后者首个 `GetDocRequest` 可能赶在 worker 就绪前发出而丢失,表现是「第一次选文件没反应,再选一次就能用」,且解析阶段没有 `numPages`,进度条所在的设置区还没渲染,用户完全看不到反馈。`PdfToolkit` 与 `PdfToImage` 均已在 2026-12-01 统一为 `workerSrc`。
 
 ---
 

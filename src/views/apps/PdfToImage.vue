@@ -56,15 +56,16 @@ async function loadPdfjs() {
     import('pdfjs-dist'),
   ])
   installPdfPolyfills()
-  // worker 用自带垫片的入口文件(Safari 18.x 里官方 worker 一启动就会挂)
+  // worker 用自带垫片的入口文件(Safari 18.x 里官方 worker 一启动就会挂)。
+  // 必须用 ?worker&url + workerSrc,不能自己 new Worker + workerPort:后者在部分场景
+  // 首个 GetDocRequest 在 worker 就绪前发出会丢失,表现为「第一次选文件没反应,再选一次才行」
+  // (PdfToolkit 已踩过同一个坑,见交接文档第 7 节)。
   try {
-    lib.GlobalWorkerOptions.workerPort = new Worker(
-      new URL('../../pdfWorker.ts', import.meta.url),
-      { type: 'module', name: 'pdf-worker' },
-    )
+    const customWorkerUrl = (await import('../../pdfWorker.ts?worker&url')).default
+    lib.GlobalWorkerOptions.workerSrc = customWorkerUrl
   } catch (e) {
     // 极端环境(如被 CSP 拦截)退回官方 workerSrc;垫片已在主线程,假 worker 路径也能工作
-    console.warn('[pdf2img] 自定义 worker 创建失败,退回 workerSrc:', e)
+    console.warn('[pdf2img] 自定义 worker 不可用,退回官方 worker:', e)
     const workerUrl = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
     lib.GlobalWorkerOptions.workerSrc = workerUrl.default
   }
@@ -348,6 +349,7 @@ onBeforeUnmount(() => {
       <el-icon :size="30"><Picture /></el-icon>
       <div class="drop-title">{{ numPages ? '换一个 PDF' : '点击选择或拖入 PDF 文件' }}</div>
       <div v-if="numPages" class="drop-info">{{ fileName }}.pdf · {{ (fileSize / 1024).toFixed(0) }} KB · 共 {{ numPages }} 页</div>
+      <div v-else-if="busy" class="drop-info">正在解析 PDF…</div>
       <div v-else class="drop-info">支持多页 PDF;加密 PDF 暂不支持</div>
     </div>
 

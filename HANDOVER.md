@@ -85,7 +85,7 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 | `vendor-core`(vue/router/pinia/pinyin-pro) | 421KB | ✅ |
 | `_commonjsHelpers` | 755B | ✅ |
 | `index.css`(按需样式 + base) | 98KB | ✅ |
-| `vendor-markdown`(marked / highlight.js) | 1.03MB | 懒加载 |
+| `vendor-markdown`(marked / 按需 highlight.js) | 197KB | 懒加载 |
 | `heic2any` | 1.35MB | 懒加载 |
 | `ImageToPdf`(含 jsPDF) | 392KB | 懒加载 |
 | `CronParser`(cron-parser + cronstrue) | 300KB | 懒加载 |
@@ -97,9 +97,18 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 > 首屏 JS 由旧策略的 **3.4MB → 1.5MB → 0.9MB**。`index.html` 只 preload `index` / `vendor-core` / `_commonjsHelpers` + 1 个 CSS(2026-11-26 复测首屏 JS 0.94MB = 520 + 421KB + 755B;入口 chunk 随功能增加从 486KB 涨到 520KB)。旧 `manualChunks` 把所有 node_modules 塞进单个 `vendor`,导致 jspdf / mqtt / papaparse 这些只被懒加载视图使用的库也被首屏预加载。**新增第三方库时不要再回到「统一 vendor」写法**。
 >
-> Element Plus 已改为按需引入(`unplugin-vue-components` + `unplugin-element-plus`),不再有 `vendor-ui`;`manualChunks` 必须保留 `onlyExplicitManualChunks: true`,否则入口会静态引用手动 chunk 里的 CJS helper,把 1MB 的 `vendor-markdown` 拖进首屏(踩过一次)。
+> Element Plus 已改为按需引入(`unplugin-vue-components` + `unplugin-element-plus`),不再有 `vendor-ui`;`manualChunks` 必须保留 `onlyExplicitManualChunks: true`,否则入口会静态引用手动 chunk 里的 CJS helper,把 `vendor-markdown` 拖进首屏(踩过一次)。2026-12-01 起 highlight.js 改为 `src/utils/highlight.ts` 按需注册常用语言,`vendor-markdown` 1.03MB → 197KB。
 
 ### 3.3 最近一次交付
+
+**稳定性 / PWA / 搜索 / 文件哈希**(2026-12-01,本轮):
+- 路由 `afterEach` 动态设置 `document.title`(工具页不再统一显示站点名);`router.onError` 对发版后懒加载 chunk 404 自动刷新一次,`sessionStorage` 标记防循环。
+- `main.ts` 增加 Vue 全局 `errorHandler` 与 `unhandledrejection` 日志;`storage.set` 写入失败时派发 `utools:storage-error`,App.vue 统一提示「存储已满」。
+- PWA:`public/manifest.webmanifest` + `public/sw.js`(生产环境注册),导航网络优先、带 hash 资源缓存优先;图标由 `scripts/gen-icons.mjs` 生成(零依赖)。已实测断网 reload 仍可打开桌面。
+- 搜索:新增 `scoreCatalog` / `searchCatalogRanked`,桌面搜索 ↑↓/Enter/Esc + 最近 6 条搜索历史,商店搜索保持相关度排序。
+- 哈希生成器新增文件摘要(4MB 分块 + 进度条,MD5/SHA-1/256/512),已用 `hello` 文件实测摘要与标准值一致。
+- 性能:`highlight.js` 改为按需语言,`vendor-markdown` 1.03MB → 197KB(gzip 329KB → 59KB)。
+- 校验:`type-check` 0 错误、`build` 通过、商店 / 桌面 / 哈希页无 console error。
 
 **文档与注册表对齐现状**(`47f9a8a`,2026-11-26):README 按实测重写;`RELEASE_BATCHES` 补登记 `office-viewer` / `pdf-toolkit` / `id-photo`(此前漏了 4.1 第 3 步,商店「最新上架」39 → 42 条,前三位变为 证件照制作 / PDF 工具箱 / Office 文档预览);`tools.ts` 同步翻译(双引擎)与图片批量处理(ZIP / 重命名)的描述、工具总数注释 27 → 31;`package.json` 的 `engines.node` 由 `>=18.0.0` 改为 Vite 7 实际要求的 `^20.19.0 || >=22.12.0`。
 - 实测:catalog 脚本(esbuild 打包 `appCatalog.ts` + stub `.vue`)核对 111 条无重复 key,`HOT_LIST` / `LOGIN_REQUIRED` / `RELEASE_BATCHES` 的 key 全部存在;`vite preview` + headless Chrome `--dump-dom` 渲染商店:分类计数与 README 一致、三个分区为 42 / 20 / 111、新描述已生效;`type-check` 0 错误、`build` 通过。
@@ -292,7 +301,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 ### C. 工程债(可延后)
 - ~~大 chunk 警告~~ ✅ 已优化(2026-11-11,`663740f`):改为按需分包,首屏 JS 3.4MB → 1.5MB;`vendor-markdown` / `heic2any` / `ImageToPdf` / `CronParser` / `mqtt` 等只在用到时加载。
 - ~~Element Plus 全量引入~~ ✅ 已完成(2026-11-11,`8984563`):按需引入 + `onlyExplicitManualChunks`,首屏 1.5MB → 0.9MB,`vendor-ui` 消失,详见第 8 节。
-- 仍 >1MB 的只剩 `vendor-markdown`(marked / highlight.js)与 `heic2any`,都只在打开对应应用时加载,暂不处理。
+- ~~仍 >1MB 的 `vendor-markdown`~~ ✅ 2026-12-01 已降到 197KB(`src/utils/highlight.ts` 按需注册语言);现在只剩 `heic2any`(1.35MB,仅打开 HEIC 相关应用时加载)与 pdf worker(约 1.1MB,仅 PDF 页面加载),暂不处理。
 - ~~`package.json` 里的 `jimp` 残留~~ ✅ 已于 2026-11-25 移除(`82de697`,连同 0 引用的 `lodash-es` 与 `@types/lodash-es`)。
 - `LanTransfer.vue` 的**真实 WebRTC 连通性仍未人工验证**:内置 Review 浏览器没有可用 WebRTC(`localDescription` 无 candidate,ICE 恒 `new`),自动化只测过 UI / 信令流程。**需在真 Chrome + 手机验证,不要误判为代码 bug**。2026-11-12 起「手动配对」已改为 6 位数字房间,其信令同样只做过 MQTT 层面的收发验证。
 - **云同步 P1 缺陷(2026-11-26 代码阅读 + 运行时核实,未改)**:`TodoList.vue` / `StickyNotes.vue` / `ExpenseTracker.vue` 直接 `localStorage.setItem(KEY, …)` 写入,不经过 `utils/common.ts` 的 `storage.set`,因此不会派发 `utools:ls-mutated`,`sync.enqueue()` 永远收不到 todo / sticky-notes / expense —— **目前实际只有 desktop-state 会自动推送**。
@@ -639,6 +648,16 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - README 此前停在「107 个应用 / 无后端 / 默认桌面 34 个 / jimp 分包」的旧说法,已按实测重写:111 个应用的分类表、16 个整页应用及路径、云同步说明、联网工具清单、目录结构、新增应用 SOP。
 - 注册表补登记与描述同步见 3.3;云同步缺陷与新的待拍板项见第 6 节 C;4.1 的 SOP 此前只覆盖桌面应用,这次补上了路由工具这条分支。
 - 同时更正文档里「云同步 = 邮箱验证码登录」的旧表述:自 `0311f8e` 起实际是邮箱魔法链接(第 0 节、3.3 与第 8 节 11-13 条目)。
+
+---
+
+### 2026-12-01 · 稳定性 / PWA / 搜索排序 / 文件哈希(功能与工程优化)
+
+- **错误兜底**:`router.afterEach` 动态标题;`router.onError` 捕获 chunk 404 自动刷新(防循环);`main.ts` 全局 errorHandler + unhandledrejection;`storage.set` 失败派发 `utools:storage-error` 并在 App.vue 提示。
+- **PWA**:manifest + 手写 Service Worker(仅生产注册),图标脚本 `scripts/gen-icons.mjs`;断网 reload 实测可打开。
+- **搜索**:`scoreCatalog` / `searchCatalogRanked`;桌面 ↑↓/Enter/Esc、搜索历史 6 条;商店搜索保持相关度排序。
+- **哈希**:文件摘要(4MB 分块、进度条、MD5/SHA-1/256/512),实测 `hello` 标准值一致。
+- **性能**:highlight.js 按需语言,`vendor-markdown` 1.03MB → 197KB。
 
 ---
 

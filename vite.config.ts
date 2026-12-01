@@ -4,6 +4,7 @@ import Components from "unplugin-vue-components/vite";
 import { ElementPlusResolver } from "unplugin-vue-components/resolvers";
 import ElementPlus from "unplugin-element-plus/vite";
 import { fileURLToPath, URL } from "node:url";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 export default defineConfig({
   // 开发服务器配置:使用 5199 端口避免与其他项目冲突
@@ -32,6 +33,27 @@ export default defineConfig({
       resolvers: [ElementPlusResolver({ importStyle: "css" })],
     }),
     ElementPlus({}),
+    /**
+     * PWA 缓存版本号注入:每次 build 把 dist/sw.js 里的 __BUILD_ID__ 替换为唯一 id。
+     * sw.js 内容随之变化 → 浏览器检测到新 SW → activate 时清理上一版缓存,
+     * 避免旧 hash 资源长期堆积。开发环境不注册 SW,无需替换。
+     */
+    {
+      name: "utools-pwa-build-id",
+      apply: "build",
+      closeBundle() {
+        const swPath = fileURLToPath(new URL("./dist/sw.js", import.meta.url));
+        if (!existsSync(swPath)) return;
+        const buildId = Date.now().toString(36);
+        writeFileSync(
+          swPath,
+          readFileSync(swPath, "utf8").replace(
+            "'utools-__BUILD_ID__'",
+            `'utools-${buildId}'`,
+          ),
+        );
+      },
+    },
   ],
   // worker 产物用 ES 模块格式:PDF 转图片的自定义 worker(pdfWorker.ts)内含动态 import
   // (pdf.js worker 代码分割),iife 格式不支持代码分割;模块 worker 全部目标浏览器都支持

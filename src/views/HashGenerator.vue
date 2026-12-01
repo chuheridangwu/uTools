@@ -2,16 +2,19 @@
 /**
  * 哈希生成器
  * MD5 / SHA-1 / SHA-256 / SHA-512 摘要计算 + HMAC-SHA256 加盐,基于 crypto-js。
+ * 额外支持选择任意文件在本地计算摘要(分块读取,不整文件进内存、不上传)。
  */
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import CryptoJS from 'crypto-js/core'
+import 'crypto-js/lib-typedarrays'
 import MD5 from 'crypto-js/md5'
 import SHA1 from 'crypto-js/sha1'
 import SHA256 from 'crypto-js/sha256'
 import SHA512 from 'crypto-js/sha512'
 import HmacSHA256 from 'crypto-js/hmac-sha256'
 import ToolPage from '@/components/ToolPage.vue'
-import { copyText, downloadText } from '@/utils/common'
+import { copyText, downloadText, formatSize } from '@/utils/common'
 
 const input = ref('')
 const hmacKey = ref('')
@@ -37,6 +40,57 @@ function copyAll() {
 
 function downloadAll() {
   downloadText('hashes.txt', all.value.map((a) => `${a.name}: ${a.value}`).join('\n'))
+}
+
+/* ------------------------------ 文件摘要 ------------------------------ */
+const fileRef = ref<HTMLInputElement>()
+const pickedFile = ref<File | null>(null)
+const fileHashes = ref<{ name: string; value: string }[]>([])
+const fileBusy = ref(false)
+const fileProgress = ref(0)
+
+type Hasher = ReturnType<typeof CryptoJS.algo.MD5.create>
+
+function pickFile() {
+  fileRef.value?.click()
+}
+
+async function onFile(e: Event) {
+  const inputEl = e.target as HTMLInputElement
+  const f = inputEl.files?.[0] ?? null
+  inputEl.value = '' // 先快照再清空,避免 Blink 连带清空 FileList
+  if (!f) return
+  pickedFile.value = f
+  fileHashes.value = []
+  fileBusy.value = true
+  fileProgress.value = 0
+  try {
+    const hashers: Record<string, Hasher> = {
+      MD5: CryptoJS.algo.MD5.create(),
+      'SHA-1': CryptoJS.algo.SHA1.create(),
+      'SHA-256': CryptoJS.algo.SHA256.create(),
+      'SHA-512': CryptoJS.algo.SHA512.create(),
+    }
+    const CHUNK = 4 * 1024 * 1024
+    for (let offset = 0; offset < f.size; offset += CHUNK) {
+      const buf = await f.slice(offset, Math.min(offset + CHUNK, f.size)).arrayBuffer()
+      const wordArray = CryptoJS.lib.WordArray.create(buf)
+      for (const hasher of Object.values(hashers)) hasher.update(wordArray.clone())
+      fileProgress.value = Math.round(Math.min(1, (offset + CHUNK) / f.size) * 100)
+      // 让出主线程,大文件时进度条才能刷新
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    fileHashes.value = Object.entries(hashers).map(([name, hasher]) => ({
+      name,
+      value: hasher.finalize().toString(),
+    }))
+    ElMessage.success('文件摘要计算完成')
+  } catch (err) {
+    console.warn('[hash] 读取文件失败:', err)
+    ElMessage.error('读取文件失败,请重试')
+  } finally {
+    fileBusy.value = false
+  }
 }
 </script>
 
@@ -68,6 +122,32 @@ function downloadAll() {
       <template #header>HMAC 加盐(SHA-256)</template>
       <el-input v-model="hmacKey" size="small" placeholder="输入 HMAC 密钥(可选)" class="mono" style="max-width: 320px" />
     </el-card>
+
+    <el-card shadow="never" class="mt12">
+      <template #header>
+        <div class="head">
+          <span>文件摘要</span>
+          <div>
+            <el-button size="small" :loading="fileBusy" @click="pickFile">选择文件</el-button>
+            <input ref="fileRef" type="file" hidden @change="onFile" />
+          </div>
+        </div>
+      </template>
+      <div v-if="pickedFile" class="file-meta">
+        <span class="file-name">{{ pickedFile.name }}</span>
+        <span class="file-size">{{ formatSize(pickedFile.size) }}</span>
+      </div>
+      <el-progress v-if="fileBusy" :percentage="fileProgress" :stroke-width="5" class="mt8" />
+      <div v-for="h in fileHashes" :key="h.name" class="row">
+        <span class="hlabel">{{ h.name }}</span>
+        <code class="mono hval">{{ h.value }}</code>
+        <el-button size="small" text type="primary" @click="copyText(h.value)">复制</el-button>
+      </div>
+      <div v-if="!pickedFile" class="hint">
+        选择任意文件,在本地计算 MD5 / SHA-1 / SHA-256 / SHA-512;文件不会上传,支持大文件分块读取。
+      </div>
+      <div v-else-if="!fileBusy && !fileHashes.length" class="hint">没有读到文件内容,请重新选择。</div>
+    </el-card>
   </ToolPage>
 </template>
 
@@ -97,4 +177,14 @@ function downloadAll() {
   padding: 6px 10px;
   border-radius: 6px;
 }
+.file-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+.file-name { font-weight: 600; word-break: break-all; }
+.file-size { color: var(--el-text-color-secondary); }
+.hint { font-size: 12.5px; color: var(--el-text-color-secondary); line-height: 1.7; }
 </style>

@@ -6,12 +6,14 @@
  */
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { Menu, Moon, Sunny, Search, HomeFilled, Monitor, ArrowLeft } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useAppStore } from '@/stores/app'
 import { useDesktopStore } from '@/stores/desktop'
 import { useSyncStore } from '@/stores/sync'
 import { TOOL_MAP, TOOLS } from '@/config/tools'
+import { STORAGE_ERROR_EVENT } from '@/utils/common'
 import DesktopHome from '@/components/desktop/DesktopHome.vue'
 
 /** 工具总数(供状态栏展示) */
@@ -57,14 +59,27 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+/** 本地存储写入失败提示(30 秒内只提示一次,避免连续写入刷屏) */
+let lastStorageWarn = 0
+function onStorageError() {
+  const now = Date.now()
+  if (now - lastStorageWarn < 30000) return
+  lastStorageWarn = now
+  ElMessage.warning('本地存储空间已满,最近的改动可能没有保存。请到「设置 → 本地数据」清理或先导出备份。')
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener(STORAGE_ERROR_EVENT, onStorageError)
   // 首次进入时与用户偏好同步 <html>.dark 类名(Element Plus 暗色变量依赖)
   document.documentElement.classList.toggle('dark', appStore.dark)
   // 云同步会话恢复(未配置 Supabase 时内部直接降级为纯本地)
   void sync.init()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener(STORAGE_ERROR_EVENT, onStorageError)
+})
 </script>
 
 <template>

@@ -5,7 +5,7 @@
  */
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import hljs from 'highlight.js'
+import hljs from '@/utils/highlight'
 import { marked } from 'marked'
 import ToolPage from '@/components/ToolPage.vue'
 import { copyText, downloadText } from '@/utils/common'

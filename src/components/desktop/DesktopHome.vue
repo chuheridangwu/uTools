@@ -5,7 +5,7 @@
  * + 底部 Dock(固定的系统图标 + 用户固定的应用) + 右键菜单 / 双击桌面隐藏。
  * 工具与应用统一以 AppWindow 浮层打开,不走路由跳转。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Moon, Search, Setting, Shop, Sunny, Clock } from '@element-plus/icons-vue'
@@ -16,8 +16,9 @@ import {
   CATALOG_MAP,
   pagePathOf,
   normalizeSearch,
-  searchCatalog,
+  searchCatalogRanked,
 } from '@/config/appCatalog'
+import { storage } from '@/utils/common'
 import { LIGHT_WALLPAPERS } from '@/config/wallpapers'
 import AppIcon from './AppIcon.vue'
 import AppWindow from './AppWindow.vue'
@@ -44,15 +45,26 @@ const searchFocused = ref(false)
 
 interface Hit extends DesktopItem { fromCatalog: boolean }
 
-/** 搜索命中:先桌面应用,再商店未添加应用 */
+/** 搜索命中:先桌面应用,再商店未添加应用;组内按匹配度排序 */
 const searchHits = computed<Hit[]>(() => {
   const q = normalizeSearch(searchKw.value)
   if (!q) return []
+  const scoreOf = (name: string, short: string): number => {
+    const n = normalizeSearch(name)
+    const s = normalizeSearch(short)
+    if (n === q) return 100
+    if (n.startsWith(q)) return 92
+    if (n.includes(q)) return 84
+    if (s.includes(q)) return 56
+    return 0
+  }
   const mine: Hit[] = desktop.items
-    .filter((i) => normalizeSearch(`${i.name}${i.short ?? ''}${i.category ?? ''}`).includes(q))
+    .map((i) => ({ item: i, score: scoreOf(i.name, `${i.short ?? ''}${i.category ?? ''}`) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
     .slice(0, 5)
-    .map((i) => ({ ...i, fromCatalog: false }))
-  const rest: Hit[] = searchCatalog(searchKw.value, CATALOG)
+    .map((x) => ({ ...x.item, fromCatalog: false }))
+  const rest: Hit[] = searchCatalogRanked(searchKw.value, CATALOG)
     .filter((e) => !desktop.isOnDesktop(e.key))
     .slice(0, 4)
     .map((e) => ({
@@ -63,6 +75,24 @@ const searchHits = computed<Hit[]>(() => {
     }))
   return [...mine, ...rest].slice(0, 9)
 })
+
+/* 搜索历史:命中打开时记录,最多 6 条,仅存本机 */
+const searchHistory = ref<string[]>(storage.get<string[]>('search-history', []))
+function pushSearchHistory(q: string) {
+  const v = q.trim()
+  if (!v) return
+  searchHistory.value = [v, ...searchHistory.value.filter((x) => x !== v)].slice(0, 6)
+  storage.set('search-history', searchHistory.value)
+}
+function applyHistory(q: string) {
+  searchKw.value = q
+  searchRef.value?.focus()
+}
+function clearSearchHistory() {
+  searchHistory.value = []
+  storage.remove('search-history')
+}
+const hasSearchHistory = computed(() => searchHistory.value.length > 0)
 
 /** 空查询时展示「最近打开」(聚焦即出现) */
 const recentHits = computed<Hit[]>(() =>
@@ -82,22 +112,54 @@ const hitGroups = computed(() => {
 })
 
 const showHitPanel = computed(() =>
-  (searchFocused.value && !normalizeSearch(searchKw.value) && recentHits.value.length > 0) ||
+  (searchFocused.value && !normalizeSearch(searchKw.value) && (recentHits.value.length > 0 || hasSearchHistory.value)) ||
   (!!normalizeSearch(searchKw.value) && searchHits.value.length > 0),
 )
+
+/** 当前键盘高亮的条目(面板里同时只有一个分组,索引即组内下标) */
+const activeHit = ref(0)
+const flatHits = computed<Hit[]>(() => hitGroups.value.flatMap((g) => g.items))
+watch(searchKw, () => { activeHit.value = 0 })
 
 function hitKind(h: Hit): string {
   return h.fromCatalog ? '商店 · 添加并打开' : h.kind === 'tool' ? '工具' : h.kind === 'app' ? '应用' : '网站'
 }
 
 function onHit(h: Hit) {
+  pushSearchHistory(searchKw.value)
   openKey(h.key)
   searchKw.value = ''
 }
 
-function onSearchEnter() {
-  if (searchHits.value.length) onHit(searchHits.value[0])
+/** 输入框键盘操作:↑↓ 选择、Enter 打开、Esc 清空 */
+function onSearchKeydown(e: KeyboardEvent) {
+  const list = flatHits.value
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!list.length) return
+    e.preventDefault()
+    const delta = e.key === 'ArrowDown' ? 1 : -1
+    activeHit.value = (activeHit.value + delta + list.length) % list.length
+    return
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    const h = list[activeHit.value]
+    if (h) onHit(h)
+    return
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    searchKw.value = ''
+    searchRef.value?.blur()
+  }
 }
+
+// 键盘移动高亮时把条目滚进可视区
+watch(activeHit, () => {
+  void nextTick(() => {
+    document.querySelector('.hits .hit.active')?.scrollIntoView({ block: 'nearest' })
+  })
+})
 
 /* ------------------------------ 打开应用 ------------------------------ */
 const windowState = reactive({ visible: false, key: '' })
@@ -351,20 +413,45 @@ function onTileDblClick(item: DesktopItem) {
           v-model="searchKw"
           class="search-input"
           placeholder="搜索工具或应用,支持拼音(如 chakanqi、ewm)"
-          @keydown.enter="onSearchEnter"
+          role="combobox"
+          aria-label="搜索工具或应用"
+          :aria-expanded="showHitPanel"
+          aria-controls="search-hit-panel"
+          aria-autocomplete="list"
+          @keydown="onSearchKeydown"
           @focus="searchFocused = true"
           @blur="searchFocused = false"
         />
         <kbd class="kbd">⌘K</kbd>
       </div>
-      <div v-if="showHitPanel" class="hits glass">
+      <div v-if="showHitPanel" id="search-hit-panel" class="hits glass" role="listbox">
+        <div v-if="!searchKw && hasSearchHistory" class="history">
+          <span class="history-label">最近搜索</span>
+          <button
+            v-for="h in searchHistory"
+            :key="h"
+            class="history-chip"
+            type="button"
+            @mousedown.prevent="applyHistory(h)"
+          >{{ h }}</button>
+          <button class="history-clear" type="button" title="清除搜索历史" @mousedown.prevent="clearSearchHistory">清除</button>
+        </div>
         <template v-for="g in hitGroups" :key="g.key">
           <div class="hits-group">
             <el-icon :size="12"><Clock /></el-icon>
             <span>{{ g.title }}</span>
             <span class="hits-group-n">{{ g.items.length }}</span>
           </div>
-          <div v-for="h in g.items" :key="h.key" class="hit" @mousedown.prevent="onHit(h)">
+          <div
+            v-for="(h, i) in g.items"
+            :key="h.key"
+            class="hit"
+            :class="{ active: i === activeHit }"
+            role="option"
+            :aria-selected="i === activeHit"
+            @mouseenter="activeHit = i"
+            @mousedown.prevent="onHit(h)"
+          >
             <AppIcon
               :name="h.name" :icon="h.icon" :accent="h.accent"
               :emoji="h.emoji" :icon-url="h.iconUrl" :size="30" :font-size="15"
@@ -650,7 +737,8 @@ function onTileDblClick(item: DesktopItem) {
   border-radius: 11px;
   cursor: pointer;
 }
-.hit:hover { background: var(--glass-bg); }
+.hit:hover, .hit.active { background: var(--glass-bg); }
+.hit.active { box-shadow: inset 0 0 0 1px var(--glass-border); }
 .hit-name { flex: 1; font-size: 13px; }
 .hit-kind { font-size: 11px; color: var(--fg-soft); white-space: nowrap; }
 .hit-badge {
@@ -661,6 +749,35 @@ function onTileDblClick(item: DesktopItem) {
 }
 .hit-badge.new { background: #22c55e; }
 .hit-badge.hot { background: #f97316; }
+.history {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid var(--glass-border);
+  margin-bottom: 2px;
+}
+.history-label { font-size: 11px; font-weight: 600; color: var(--fg-soft); margin-right: 2px; }
+.history-chip {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.history-chip:hover { background: var(--glass-bg); }
+.history-clear {
+  margin-left: auto;
+  font-size: 11px;
+  border: none;
+  background: transparent;
+  color: var(--fg-soft);
+  cursor: pointer;
+}
+.history-clear:hover { color: var(--fg); }
 
 /* 图标网格 */
 .icon-grid {

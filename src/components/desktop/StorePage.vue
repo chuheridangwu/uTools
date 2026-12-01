@@ -13,9 +13,8 @@ import {
   STORE_CATEGORIES,
   catalogByCategory,
   categoryCounts,
-  matchCatalog,
   normalizeSearch,
-  searchCatalog,
+  searchCatalogRanked,
   type CatalogEntry,
 } from '@/config/appCatalog'
 import AppIcon from './AppIcon.vue'
@@ -34,16 +33,18 @@ const view = computed(() => desktop.storeView)
 
 const counts = computed(() => categoryCounts())
 const byCat = computed(() => catalogByCategory(cat.value, CATALOG))
-const matched = computed(() => searchCatalog(query.value, byCat.value))
+const matched = computed(() => searchCatalogRanked(query.value, byCat.value))
+
+/** 搜索态:按「最近打开 / 最匹配 / 相关结果」分组 */
+const isSearching = computed(() => normalizeSearch(query.value) !== '')
 
 const shown = computed<CatalogEntry[]>(() => {
+  // 搜索时保持相关度排序,不再被「最新 / 最热」tab 打乱
+  if (isSearching.value) return matched.value
   if (tab.value === 'new') return [...matched.value].sort((a, b) => b.releasedAt - a.releasedAt)
   if (tab.value === 'hot') return [...matched.value].sort((a, b) => b.popularity - a.popularity)
   return matched.value
 })
-
-/** 搜索态:按「最近打开 / 最匹配 / 相关结果」分组 */
-const isSearching = computed(() => normalizeSearch(query.value) !== '')
 
 interface EntryGroup {
   key: string
@@ -110,7 +111,6 @@ function setView(v: 'grid' | 'list') {
 /** 搜索框提示:命中类型数 */
 const searchSummary = computed(() => {
   if (!isSearching.value) return ''
-  void matchCatalog
   const total = groups.value.reduce((n, g) => n + g.items.length, 0)
   return `找到 ${total} 个结果 · ${groups.value.length} 组`
 })

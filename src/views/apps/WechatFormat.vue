@@ -6,7 +6,7 @@
  */
 import { computed, ref } from 'vue'
 import { marked } from 'marked'
-import hljs from 'highlight.js'
+import hljs from '@/utils/highlight'
 import { CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { copyText } from '@/utils/common'

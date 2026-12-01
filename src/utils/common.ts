@@ -74,6 +74,9 @@ export function downloadText(text: string, filename: string, mime = 'text/plain;
   downloadBlob(new Blob([text], { type: mime }), filename)
 }
 
+/** localStorage 写入失败(配额满 / 隐私模式)时派发的事件,由 App.vue 统一提示 */
+export const STORAGE_ERROR_EVENT = 'utools:storage-error'
+
 /** 本地存储封装:JSON 序列化 + 异常兜底(Key 前缀 utools_ 集中管理) */
 export const storage = {
   get<T>(key: string, fallback: T): T {
@@ -90,8 +93,14 @@ export const storage = {
       localStorage.setItem('utools_' + key, JSON.stringify(value))
       // 通知云同步引擎该键已变更(sync store 按声明表过滤入队)
       window.dispatchEvent(new CustomEvent('utools:ls-mutated', { detail: 'utools_' + key }))
-    } catch {
-      /* 存储已满或隐私模式下静默失败 */
+    } catch (e) {
+      // 存储已满 / 隐私模式 / 被浏览器拒绝:不能静默丢数据,交给界面提示
+      console.warn('[storage] 写入失败:', key, e)
+      try {
+        window.dispatchEvent(new CustomEvent(STORAGE_ERROR_EVENT, { detail: key }))
+      } catch {
+        /* ignore */
+      }
     }
   },
   remove(key: string): void {

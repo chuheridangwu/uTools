@@ -44,4 +44,37 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
 })
 
+const SITE_TITLE = 'uTools 在线工具箱'
+/** chunk 自动重载标记:防止部署更新后旧标签页反复刷新 */
+const CHUNK_RELOAD_KEY = 'utools_chunk_reloaded'
+
+/** 动态标题:工具页 / 应用页不再统一显示站点名 */
+router.afterEach((to) => {
+  const title = typeof to.meta?.title === 'string' ? to.meta.title : ''
+  document.title = title && title !== '首页' ? `${title} · ${SITE_TITLE}` : SITE_TITLE
+  // 本次导航成功即清除重载标记,让下一次部署后的 chunk 失效仍能自动恢复
+  try {
+    sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+  } catch {
+    /* 隐私模式忽略 */
+  }
+})
+
+/**
+ * 懒加载 chunk 在发版后失效(旧标签页仍引用旧 hash 文件)时,自动刷新一次。
+ * 只处理「动态 import 失败」,其余错误交给全局 errorHandler。
+ */
+router.onError((err, to) => {
+  const msg = String((err as Error)?.message ?? err)
+  if (!/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg)) return
+  try {
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY)) return
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, '1')
+  } catch {
+    return
+  }
+  const target = to?.fullPath || window.location.pathname + window.location.search
+  window.location.assign(target)
+})
+
 export default router

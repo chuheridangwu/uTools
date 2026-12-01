@@ -323,6 +323,42 @@ export function searchCatalog(query: string, list: CatalogEntry[] = CATALOG): Ca
   return list.filter((e) => matchCatalog(e, query))
 }
 
+/**
+ * 匹配评分:名称精确 > 名称前缀 > 名称包含 > 拼音/别名 > 简介 > 其他字段。
+ * 用于搜索结果排序,0 表示不匹配。
+ */
+export function scoreCatalog(entry: CatalogEntry, query: string): number {
+  const q = normalizeSearch(query)
+  if (!q) return 0
+  const name = normalizeSearch(entry.name)
+  const short = normalizeSearch(entry.short)
+  if (name === q) return 100
+  if (name.startsWith(q)) return 92
+  if (name.includes(q)) return 84
+  if (entry.aliases.includes(q)) return 78
+  if (entry.aliases.some((a) => a.startsWith(q))) return 72
+  if (short.startsWith(q)) return 64
+  if (short.includes(q)) return 56
+  if (normalizeSearch(entry.desc).includes(q)) return 40
+  if (entry.searchText.includes(q)) return 20
+  return 0
+}
+
+/** 带权重的搜索:按匹配度降序,同分按热度、再按名称 */
+export function searchCatalogRanked(query: string, list: CatalogEntry[] = CATALOG): CatalogEntry[] {
+  if (!normalizeSearch(query)) return list
+  return list
+    .map((entry) => ({ entry, score: scoreCatalog(entry, query) }))
+    .filter((x) => x.score > 0)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.entry.popularity - a.entry.popularity ||
+        a.entry.name.localeCompare(b.entry.name, 'zh-CN'),
+    )
+    .map((x) => x.entry)
+}
+
 /** 分类过滤 */
 export function catalogByCategory(category: string, list: CatalogEntry[] = CATALOG): CatalogEntry[] {
   if (!category || category === 'all') return list

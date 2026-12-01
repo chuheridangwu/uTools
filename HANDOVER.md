@@ -11,7 +11,7 @@
 - **两个形态**:有路由的「工具」(`config/tools.ts`,31 个)与无路由的「桌面应用」(`config/desktopApps.ts`,82 条注册、**2 条排除** → 80 个)。其中 **16 个「整页应用」**(`appCatalog.ts` 的 `FULLSCREEN_APPS`:漫画阅读器、本地媒体、JSON 生成器/查看器、长图拼接、Markdown 编辑器、文本对比、CSV 查看器、SVG 编辑器、HTML 编辑器、画板、四象限笔记、PDF 转图片、Office 文档预览、PDF 工具箱、证件照制作)点击后**换独立路径打开**(`router.push`,工具用自身 path、桌面应用挂 `/app/<key>`),浏览器返回/页内返回按钮回到来源页(对齐找Tab 的 /json-format 模型);其余以浮层 `AppWindow` 打开。
 - **统一目录**:`config/appCatalog.ts` 把两者合并成 `CATALOG`(**111 条**),商店、桌面、搜索、命令面板全部只认这一份。
 - **默认首页是桌面模式**:壁纸 + 系统栏 + 时钟 + 中央拼音搜索 + 圆角图标网格 + Dock + 右键菜单。商店 / 设置 / 添加 App 是**整页**,靠 `?p=store|settings|add-app` 深链接切换;整页应用(FULLSCREEN_APPS 16 个)以独立路径二级页打开(见第 8 节 2026-11-12)。
-- **没有后端 → 已部分改变(2026-11-13)**:云同步 P1 上线——Supabase 登录(邮箱魔法链接,当日 `0311f8e` 由验证码改来)+ 通用 `app_state` 表(kv 整包同步),离线优先,localStorage 仍是运行时数据源;首批同步 desktop-state / todo / sticky-notes / expense(见 `syncScopes.ts`);未配置 env 或未登录时完全等价纯本地模式。导出/导入 JSON 备份保留。**⚠ 已知缺陷(2026-11-26 核实)**:todo / sticky-notes / expense 三个应用直接 `localStorage.setItem` 写入、不派发 `utools:ls-mutated`,目前实际只有 desktop-state 会自动推送,详见第 6 节 C。
+- **没有后端 → 已部分改变(2026-11-13)**:云同步 P1 上线——Supabase 登录(邮箱魔法链接,当日 `0311f8e` 由验证码改来)+ 通用 `app_state` 表(kv 整包同步),离线优先,localStorage 仍是运行时数据源;首批同步 desktop-state / todo / sticky-notes / expense(见 `syncScopes.ts`);未配置 env 或未登录时完全等价纯本地模式。导出/导入 JSON 备份保留。**✅ 2026-12-01 已修复 todo / sticky-notes / expense 不推送的问题**,策略为「本地优先 + 补推」,详见第 6 节 C。
 - **不做**:游戏中心、3D 魔方、电台随身听、公众号排版;商店分类「游戏」「阅读」也不做(见 `EXCLUDED_KEYS`)。
 
 ---
@@ -109,6 +109,8 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 - 哈希生成器新增文件摘要(4MB 分块 + 进度条,MD5/SHA-1/256/512),已用 `hello` 文件实测摘要与标准值一致。
 - 性能:`highlight.js` 改为按需语言,`vendor-markdown` 1.03MB → 197KB(gzip 329KB → 59KB)。
 - 校验:`type-check` 0 错误、`build` 通过、商店 / 桌面 / 哈希页无 console error。
+
+**云同步三 scope 修复**(2026-12-01,方案 1「本地优先 + 补推」):待办 / 便签 / 记账改走 `storage.set`;未登录也持久化待推队列;登录后 `afterLogin()` 先补推本地再拉云端;`pullAll` 对待推行、从未同步的本地用户数据跳过覆盖并补推;采用云端后记录 `updated_at`;`push` 成功后才写本地同步时间。esbuild + 假 Supabase 的 7 个场景全部通过;真实账号端到端登录仍待复验。详见第 6 节 C。
 
 **文档与注册表对齐现状**(`47f9a8a`,2026-11-26):README 按实测重写;`RELEASE_BATCHES` 补登记 `office-viewer` / `pdf-toolkit` / `id-photo`(此前漏了 4.1 第 3 步,商店「最新上架」39 → 42 条,前三位变为 证件照制作 / PDF 工具箱 / Office 文档预览);`tools.ts` 同步翻译(双引擎)与图片批量处理(ZIP / 重命名)的描述、工具总数注释 27 → 31;`package.json` 的 `engines.node` 由 `>=18.0.0` 改为 Vite 7 实际要求的 `^20.19.0 || >=22.12.0`。
 - 实测:catalog 脚本(esbuild 打包 `appCatalog.ts` + stub `.vue`)核对 111 条无重复 key,`HOT_LIST` / `LOGIN_REQUIRED` / `RELEASE_BATCHES` 的 key 全部存在;`vite preview` + headless Chrome `--dump-dom` 渲染商店:分类计数与 README 一致、三个分区为 42 / 20 / 111、新描述已生效;`type-check` 0 错误、`build` 通过。
@@ -304,10 +306,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - ~~仍 >1MB 的 `vendor-markdown`~~ ✅ 2026-12-01 已降到 197KB(`src/utils/highlight.ts` 按需注册语言);现在只剩 `heic2any`(1.35MB,仅打开 HEIC 相关应用时加载)与 pdf worker(约 1.1MB,仅 PDF 页面加载),暂不处理。
 - ~~`package.json` 里的 `jimp` 残留~~ ✅ 已于 2026-11-25 移除(`82de697`,连同 0 引用的 `lodash-es` 与 `@types/lodash-es`)。
 - `LanTransfer.vue` 的**真实 WebRTC 连通性仍未人工验证**:内置 Review 浏览器没有可用 WebRTC(`localDescription` 无 candidate,ICE 恒 `new`),自动化只测过 UI / 信令流程。**需在真 Chrome + 手机验证,不要误判为代码 bug**。2026-11-12 起「手动配对」已改为 6 位数字房间,其信令同样只做过 MQTT 层面的收发验证。
-- **云同步 P1 缺陷(2026-11-26 代码阅读 + 运行时核实,未改)**:`TodoList.vue` / `StickyNotes.vue` / `ExpenseTracker.vue` 直接 `localStorage.setItem(KEY, …)` 写入,不经过 `utils/common.ts` 的 `storage.set`,因此不会派发 `utools:ls-mutated`,`sync.enqueue()` 永远收不到 todo / sticky-notes / expense —— **目前实际只有 desktop-state 会自动推送**。
-  - 核实方式:esbuild 打包 `stores/sync.ts`,在 Node 里模拟 localStorage / window,Supabase 换成假客户端;按三个应用的写法写入后 `pending = []`,按 `desktop.ts` 的写法(`storage.set`)写入后 `pending = ["desktop-state"]` 并在防抖后完成推送。
-  - **不要只改写入路径就收工**:这三个 scope 一旦开始推送,`pullAll()` 的判定会带来覆盖问题 —— 本地有数据但从未推送过(`sync-local-times` 无记录)时 `!localTime` 为真,**云端数据直接覆盖本地**;登录前 / 未登录时的本地改动同样没有时间戳。待办、记账是用户数据,覆盖之前要先定策略(本地优先并补推 / 覆盖前留快照 / 首次登录冲突向导),**需用户拍板后再动**。
-  - 可选修法:① 三个应用改走 `storage.set`(键名去掉 `utools_` 前缀,封装会自动加);② 事件到达时无论是否登录都记本地时间并入队(未登录时 `push()` 会原地返回、队列保留);③ `pullAll` 在「云端没有这一行而本地有数据」时入队补推;④ 冲突覆盖前把被覆盖的一方留快照。
+- ~~云同步 P1 缺陷~~ ✅ **2026-12-01 已修复,策略:本地优先 + 补推**:
+  - `TodoList.vue` / `StickyNotes.vue` / `ExpenseTracker.vue` 全部改走 `utils/common.ts` 的 `storage.set`(键名 `todo` / `stickynotes` / `expense`,封装自动加 `utools_` 前缀),写入后派发 `utools:ls-mutated`。
+  - 未登录也监听写入并持久化 `sync-pending`;登录 / 会话恢复走 `afterLogin()`:先 `supplementLocalScopes()` + `flushPending()` 补推本地,再 `pullAll()` 拉云端。
+  - `pullAll()` 的判定顺序:① scope 在待推队列 → 跳过云端覆盖;② 本地有内容但从未同步(`sync-local-times` 无记录)且 `preferLocalOnFirstSync` → 入队补推;③ 其余按 `updated_at` LWW;采用云端后立即 `markLocalTime(remote.updated_at)`,避免下次启动把云端数据当成本地新数据再推回去。
+  - `push()` 成功后才写 `markLocalTime`;推送失败保持「未同步」状态,待推队列不丢。
+  - `desktop-state` 不启用本地优先(保持新设备云端优先),避免默认布局覆盖云端;空数组 / 空对象视为「无内容」,同样让云端数据落下。
+  - 验证方式:esbuild 打包 `stores/sync.ts` + 假 localStorage / 假 Supabase,覆盖 7 个场景(本地补推、空本地采用云端、云端无行、未登录改动、云端更新、本地较新、desktop-state 云端优先)全部通过。**仍未用真实 Supabase 账号做过端到端登录验证**,下次有账号时补一次。
 - `xlsx`(SheetJS 0.18.5)的 high 告警官方无修复(2026-11-25 起是 `npm audit --omit=dev` 唯一剩余项);中期可评估换 `exceljs`,但要改 `OfficeViewer` 的读写逻辑并回归,**属重型库取舍,先问用户**。
 - 依赖大版本升级未做:pinia 4 / vue-router 5 / TypeScript 7 有破坏性变更(`82de697` 说明)。
 - 全仓库另有 7 处模板 `placeholder` 含 `://`(`AddAppPage.vue` ×2、`QrcodeTool.vue`、`ApiTester.vue` ×2、`UrlParser.vue`、`WebSocketTest.vue`),当前不报错;若再出现 `fd313bd` 那类 TS2339,改成 `:placeholder="常量"` 即可。
@@ -341,7 +346,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 22. **scoped 样式里深色覆盖不要写 `:global(html.dark) .xxx`**:Vue 会把它编译成裸 `html.dark{…}`,把后面的选择器整个丢掉 —— 等于直接给 `<html>` 元素设背景/边框,污染全局。正确写法是 `html.dark .xxx`(编译成 `html.dark .xxx[data-v-x]`),参考 `DesktopHome.vue` 的 `html.dark .ctx`。验证方法:`grep -o "html\.dark[^{]*{" dist/assets/xxx.css` 看 `.xxx` 是否还在。
 23. **`innerHTML` 动态生成的节点拿不到 scoped 的 `data-v` 属性**:样式全部失效、只剩继承色(表现为「语法高亮不生效」)。必须写成 `.父容器 :deep(.子元素)`;`::before` / `::after` 也一样要放进 `:deep()` 里。已在 `JsonViewer.vue` 踩过。
 24. **`v-if` / `v-else-if` 切换出来的元素,在同一个 tick 里 `ref` 还是 `null`**:解析完立刻 `renderTarget()` 会拿到旧 DOM 或 null(表现为「点了示例结果区是空的」)。要 `void nextTick(renderTarget)`。
-25. **接入云同步的键必须经 `utils/common.ts` 的 `storage.set` 写入**:直接 `localStorage.setItem` 不会派发 `utools:ls-mutated`,`stores/sync.ts` 收不到变更、永远不会推送(待办 / 便签 / 记账目前就是这样,见第 6 节 C)。`storage.set` 会自动加 `utools_` 前缀,所以传给它的键名不要再带前缀。
+25. **接入云同步的键必须经 `utils/common.ts` 的 `storage.set` 写入**:直接 `localStorage.setItem` 不会派发 `utools:ls-mutated`,`stores/sync.ts` 收不到变更、永远不会推送(待办 / 便签 / 记账曾因此不推送,2026-12-01 已全部改走 `storage.set`)。`storage.set` 会自动加 `utools_` 前缀,所以传给它的键名不要再带前缀。
 
 ---
 
@@ -525,7 +530,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - 背景:用户决定放弃「数据只存本机、真云同步不做」的旧约定,改用 Supabase 免费版做数据存储与多端同步;已建表 `app_state`(通用 kv:scope + jsonb data + schema_version + updated_at + deleted 墓碑,RLS 只允许读写自己的行,已实测匿名写被 42501 拒绝)、登录方式定为邮箱验证码(OTP)。
 - 新文件:
   - `src/services/supabase.ts`:客户端单例,`import('@supabase/supabase-js')` 动态加载独立 chunk(dist-BBfR8bLZ 226KB,不进首屏 preload);未配置 env 时返回 null;
-  - `src/config/syncScopes.ts`:★扩展点,声明参与同步的键(scope ↔ lsKey ↔ 展示名),首批 4 个:desktop-state / todo / sticky-notes / expense;新应用接入只加一行;
+  - `src/config/syncScopes.ts`:★扩展点,声明参与同步的键(scope ↔ lsKey ↔ 展示名)与 `preferLocalOnFirstSync`(仅 todo / sticky-notes / expense 为 true),首批 4 个:desktop-state / todo / sticky-notes / expense;新应用接入只加一行;
   - `src/stores/sync.ts`:同步引擎(otp 登录、全量拉取 LWW 合并、防抖 2s 推送、软删除墓碑、离线队列 sync-pending 持久化 + online 补推、last-sync 记录)。
 - 改动:`utils/common.ts` 的 `storage.set` 派发 `utools:ls-mutated` 事件(sync 引擎按声明表过滤入队,应用代码零改动);`App.vue` 启动时 `sync.init()`;`SettingsPage.vue` 账户管理区改为三态(未配置 → 纯本地说明 / 未登录 → 验证码登录 / 已登录 → 账户+同步状态+立即同步+退出),数据管理区新增云同步状态卡。
 - **踩坑:用户 .env 里值带了引号**(`VITE_SUPABASE_URL='https://…'`),Vite 原样注入导致 createClient 收到带引号字符串;已修正为无引号并加注释。判断注入是否正确要看产物里 `createClient("https://…","sb_…")` 的实参。
@@ -659,12 +664,19 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **哈希**:文件摘要(4MB 分块、进度条、MD5/SHA-1/256/512),实测 `hello` 标准值一致。
 - **性能**:highlight.js 按需语言,`vendor-markdown` 1.03MB → 197KB。
 
+### 2026-12-01 · 云同步三 scope 修复(方案 1:本地优先 + 补推)
+
+- 三个应用改走 `storage.set`;`syncScopes.ts` 增加 `preferLocalOnFirstSync`,仅 todo / sticky-notes / expense 为 true。
+- 未登录也监听写入并入队(`sync-pending` 持久化);登录走 `afterLogin()`:`supplementLocalScopes()` → `flushPending()` → `pullAll()`。
+- `pullAll` 新判定:待推 scope 跳过覆盖;本地有内容但无同步时间且属于用户数据 → 补推;采用云端后 `markLocalTime(row.updated_at)`;`push` 成功后才记本地时间。
+- 验证:esbuild 打包 + 假 localStorage / 假 Supabase,7 个场景全过;真实 Supabase 登录待复验。
+
 ---
 
 ## 9. 下次接手推荐动作
 
 1. 核基线:`npm run type-check`、`npm run build`,`git status -sb` 应为空,`git rev-parse HEAD origin/main` 应相等。
-2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① 云同步三个 scope 不推送的缺陷,以及首次登录时的冲突策略(第 6 节 C,涉及用户数据,建议优先);② LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);③ `xlsx` 是否换 `exceljs`;④ 两组同名应用是否改名;⑤ pinia 4 / vue-router 5 / TypeScript 7 大版本升级。TURN 中继已于更早明确「保持现状」,不再讨论。
+2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② `xlsx` 是否换 `exceljs`;③ 两组同名应用是否改名;④ pinia 4 / vue-router 5 / TypeScript 7 大版本升级。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-11-26):先向用户确认云同步三个 scope 不推送的修法与首次登录的冲突策略(第 6 节 C,目前唯一影响用户数据的已知缺陷)→ LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级)按用户意愿排期。没有新需求时不要自行开新应用。
+5. **建议的优先顺序**(2026-12-01):云同步三 scope 已修复(本地优先 + 补推,待真实账号端到端复验)→ LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级)按用户意愿排期。没有新需求时不要自行开新应用。

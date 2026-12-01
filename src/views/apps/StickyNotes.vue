@@ -2,11 +2,11 @@
 /**
  * 便签墙
  * 彩色便签,随手记想法 / 待办,支持改色、删除与本地持久化,
- * 无需登录,数据仅存本机浏览器。
+ * 默认只存本机,登录后由云同步引擎推送(本地优先)。
  */
 import { onMounted, reactive, ref } from 'vue'
 import { Delete, Plus } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { storage } from '@/utils/common'
 
 interface Note {
   id: string
@@ -16,7 +16,6 @@ interface Note {
 }
 
 const COLORS = ['#fef3c7', '#dcfce7', '#dbeafe', '#fce7f3', '#ede9fe', '#ffedd5']
-const KEY = 'utools_stickynotes'
 
 const notes = reactive<{ list: Note[] }>({ list: [] })
 
@@ -44,7 +43,8 @@ function cycleColor(n: Note) {
 let timer: number | null = null
 function save() {
   if (timer) clearTimeout(timer)
-  timer = window.setTimeout(() => localStorage.setItem(KEY, JSON.stringify(notes.list)), 300)
+  // 走统一 storage 封装:写入后派发 utools:ls-mutated,云同步才能收到变更
+  timer = window.setTimeout(() => storage.set('stickynotes', notes.list), 300)
 }
 
 function fmt(ts: number): string {
@@ -54,12 +54,7 @@ function fmt(ts: number): string {
 }
 
 onMounted(() => {
-  try {
-    notes.list = JSON.parse(localStorage.getItem(KEY) || '[]')
-  } catch {
-    notes.list = []
-    ElMessage.warning('本地便签数据解析失败,已重置')
-  }
+  notes.list = storage.get<Note[]>('stickynotes', [])
 })
 </script>
 

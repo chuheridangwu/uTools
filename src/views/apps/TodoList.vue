@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /**
  * 待办清单
- * 轻量待办:添加 / 勾选 / 删除 / 清除已完成,支持筛选与本地持久化,
- * 无需登录,数据仅存本机浏览器。
+ * 轻量待办:添加 / 勾选 / 删除 / 清除已完成,支持筛选与本地持久化;
+ * 默认只存本机,登录后由云同步引擎推送(本地优先)。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Delete, Plus, Top } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import { storage } from '@/utils/common'
 
 interface Task {
   id: string
@@ -16,7 +17,6 @@ interface Task {
   ts: number
 }
 
-const KEY = 'utools_todo'
 const tasks = reactive<{ list: Task[] }>({ list: [] })
 const draft = ref('')
 const filter = ref<'all' | 'active' | 'done'>('all')
@@ -31,7 +31,8 @@ const activeCount = computed(() => tasks.list.filter((t) => !t.done).length)
 const doneCount = computed(() => tasks.list.filter((t) => t.done).length)
 
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(tasks.list))
+  // 走统一 storage 封装:写入后派发 utools:ls-mutated,云同步才能收到变更
+  storage.set('todo', tasks.list)
 }
 
 function add() {
@@ -67,11 +68,7 @@ function clearDone() {
 }
 
 onMounted(() => {
-  try {
-    tasks.list = JSON.parse(localStorage.getItem(KEY) || '[]')
-  } catch {
-    tasks.list = []
-  }
+  tasks.list = storage.get<Task[]>('todo', [])
 })
 
 function fmt(ts: number): string {

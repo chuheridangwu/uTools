@@ -28,6 +28,34 @@ interface AppStateRow {
 const timers = new Map<string, number>()
 /** 防抖窗口(ms) */
 const DEBOUNCE_MS = 2000
+/** 事件监听是否已注册(init 可能被多次调用) */
+let watching = false
+
+/** 清除某 scope 的防抖定时器(手动 flush 后避免重复推送) */
+function clearPushTimer(scope: string) {
+  const t = timers.get(scope)
+  if (t) {
+    window.clearTimeout(t)
+    timers.delete(scope)
+  }
+}
+
+/**
+ * 本地是否有「有意义」的数据。
+ * 空数组 / 空对象视为没有数据:首次登录时让云端数据落下,避免新设备用空默认值覆盖云端。
+ */
+function hasMeaningfulLocalData(lsKey: string): boolean {
+  const raw = localStorage.getItem(lsKey)
+  if (raw === null) return false
+  try {
+    const value = JSON.parse(raw)
+    if (Array.isArray(value)) return value.length > 0
+    if (value && typeof value === 'object') return Object.keys(value).length > 0
+    return value !== null && value !== ''
+  } catch {
+    return raw.trim().length > 0
+  }
+}
 
 type SyncState = 'local' | 'ready' | 'syncing' | 'offline' | 'error'
 type SessionState = 'loading' | 'guest' | 'user'
@@ -60,6 +88,8 @@ export const useSyncStore = defineStore('utools-sync', {
   actions: {
     /* ------------------------------ 会话 ------------------------------ */
     async init() {
+      // 无论是否登录都监听本地写入:未登录时的改动先记入待推队列,登录后补推
+      this.watchLocalMutations()
       if (!supabaseConfigured()) {
         this.session = 'guest'
         this.status = 'local'
@@ -80,7 +110,7 @@ export const useSyncStore = defineStore('utools-sync', {
         this.email = user.email ?? ''
         this.status = 'ready'
         this.statusText = '已连接'
-        void this.pullAll({ silent: true })
+        void this.afterLogin({ silent: true })
       } else {
         this.session = 'guest'
         this.status = 'local'
@@ -94,7 +124,7 @@ export const useSyncStore = defineStore('utools-sync', {
           this.email = u.email ?? ''
           this.status = 'ready'
           this.statusText = '已连接'
-          void this.pullAll({ silent: true })
+          void this.afterLogin({ silent: true })
         } else {
           this.session = 'guest'
           this.email = ''
@@ -102,8 +132,6 @@ export const useSyncStore = defineStore('utools-sync', {
           this.statusText = '未登录,数据仅本机'
         }
       })
-      this.watchLocalMutations()
-      void this.flushPending()
     },
 
     /** 发送邮箱验证码登录邮件(Magic Link 兜底为 6 位 OTP,均由 Supabase 托管) */
@@ -160,9 +188,29 @@ export const useSyncStore = defineStore('utools-sync', {
           this.remoteTimes[row.scope] = row.updated_at
           const localRaw = localStorage.getItem(def.lsKey)
           const localTime = localRaw ? this.localTimeOf(def.lsKey) : ''
-          // LWW:云端比本地新才覆盖;本地从未有该数据直接采用云端
+
+          // ① 本地有未推送的改动:本地优先,跳过云端覆盖,等 push 补推
+          if (this.pending.includes(row.scope)) {
+            this.enqueue(row.scope)
+            continue
+          }
+
+          // ② 本地从未同步过但确实有内容:本地优先并补推(仅限纯用户数据 scope)
+          if (
+            localRaw &&
+            !localTime &&
+            def.preferLocalOnFirstSync &&
+            hasMeaningfulLocalData(def.lsKey)
+          ) {
+            this.enqueue(row.scope)
+            continue
+          }
+
+          // ③ 其余情况按 LWW:云端比本地新才覆盖;本地从未有该数据直接采用云端
           if (!localRaw || !localTime || row.updated_at > localTime) {
             localStorage.setItem(def.lsKey, JSON.stringify(row.data))
+            // 采用云端后记录云端时间,避免下次启动又把这份数据当成「从未同步」补推回去
+            this.markLocalTime(def.lsKey, row.updated_at)
             applied++
           }
         }
@@ -191,9 +239,13 @@ export const useSyncStore = defineStore('utools-sync', {
     /* ------------------------------ 推送 ------------------------------ */
     /** 监听应用对 localStorage 的写入 → 入队防抖推送 */
     watchLocalMutations() {
+      if (watching) return
+      watching = true
       window.addEventListener(LS_MUTATED_EVENT, ((e: CustomEvent<string>) => {
         const def = SYNC_SCOPES.find((s) => s.lsKey === e.detail)
-        if (def && this.session === 'user') this.enqueue(def.scope)
+        if (!def) return
+        // 已登录:正常入队;未登录:只有纯用户数据 scope 先记待推,登录后补推
+        if (this.session === 'user' || def.preferLocalOnFirstSync) this.enqueue(def.scope)
       }) as EventListener)
       window.addEventListener('online', () => void this.flushPending())
     },
@@ -203,6 +255,8 @@ export const useSyncStore = defineStore('utools-sync', {
         this.pending = [...this.pending, scope]
         storage.set('sync-pending', this.pending)
       }
+      // 未登录时只保留队列,不安排无意义的推送定时器
+      if (this.session !== 'user') return
       const t = timers.get(scope)
       if (t) window.clearTimeout(t)
       timers.set(scope, window.setTimeout(() => void this.push(scope), DEBOUNCE_MS))
@@ -213,10 +267,15 @@ export const useSyncStore = defineStore('utools-sync', {
       const sb = await getSupabase()
       const def = SYNC_SCOPES_MAP.get(scope)
       if (!sb || !def || this.session !== 'user') return
+      clearPushTimer(scope)
       const raw = localStorage.getItem(def.lsKey)
-      if (raw === null) return
+      if (raw === null) {
+        // 本地键已不存在,没有可推内容;清掉队列避免永久卡住
+        this.pending = this.pending.filter((s) => s !== scope)
+        storage.set('sync-pending', this.pending)
+        return
+      }
       const now = new Date().toISOString()
-      this.markLocalTime(def.lsKey, now)
       this.status = 'syncing'
       this.statusText = '正在推送…'
       try {
@@ -228,6 +287,8 @@ export const useSyncStore = defineStore('utools-sync', {
           deleted: false,
         })
         if (error) throw error
+        // 只有推送成功才记录本地同步时间,失败时保持「未同步」以便下次继续补推
+        this.markLocalTime(def.lsKey, now)
         this.pending = this.pending.filter((s) => s !== scope)
         storage.set('sync-pending', this.pending)
         this.lastSyncAt = Date.now()
@@ -248,8 +309,31 @@ export const useSyncStore = defineStore('utools-sync', {
       for (const scope of list) await this.push(scope)
     },
 
+    /**
+     * 首次同步前把「本地有内容但从未推送」的用户数据入队。
+     * 只处理 preferLocalOnFirstSync 的 scope(待办 / 便签 / 记账),
+     * 桌面布局仍走云端优先,避免新设备默认布局覆盖云端。
+     */
+    supplementLocalScopes() {
+      for (const def of SYNC_SCOPES) {
+        if (!def.preferLocalOnFirstSync) continue
+        if (!this.localTimeOf(def.lsKey) && hasMeaningfulLocalData(def.lsKey)) {
+          this.enqueue(def.scope)
+        }
+      }
+    },
+
+    /** 登录 / 会话恢复:先补推本地,再拉云端(本地优先) */
+    async afterLogin(opts: { silent?: boolean } = {}) {
+      if (this.session !== 'user') return
+      this.supplementLocalScopes()
+      await this.flushPending()
+      await this.pullAll(opts)
+    },
+
     /** 手动「立即同步」:先补推本地,再拉云端 */
     async syncNow() {
+      this.supplementLocalScopes()
       await this.flushPending()
       await this.pullAll()
     },

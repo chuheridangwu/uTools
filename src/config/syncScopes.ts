@@ -12,13 +12,19 @@ export interface SyncScopeDef {
   lsKey: string
   /** 设置页展示名 */
   label: string
+  /**
+   * 首次登录(本地从未同步过)时是否以本地数据为准并补推云端。
+   * 仅用于 todo / sticky-notes / expense 这类纯用户数据;
+   * desktop-state 保持「云端优先」,避免新设备用默认布局覆盖云端。
+   */
+  preferLocalOnFirstSync?: boolean
 }
 
 export const SYNC_SCOPES: SyncScopeDef[] = [
   { scope: 'desktop-state', lsKey: 'utools_desktop-state', label: '桌面布局与偏好' },
-  { scope: 'todo', lsKey: 'utools_todo', label: '待办清单' },
-  { scope: 'sticky-notes', lsKey: 'utools_stickynotes', label: '便签墙' },
-  { scope: 'expense', lsKey: 'utools_expense', label: '记账本' },
+  { scope: 'todo', lsKey: 'utools_todo', label: '待办清单', preferLocalOnFirstSync: true },
+  { scope: 'sticky-notes', lsKey: 'utools_stickynotes', label: '便签墙', preferLocalOnFirstSync: true },
+  { scope: 'expense', lsKey: 'utools_expense', label: '记账本', preferLocalOnFirstSync: true },
 ]
 
 export const SYNC_SCOPES_MAP = new Map(SYNC_SCOPES.map((s) => [s.scope, s]))

@@ -2,11 +2,12 @@
 /**
  * 记账本
  * 记录收入 / 支出,按分类与日期统计,展示本月收支与结余;
- * 数据仅存本机浏览器,支持删除与分类汇总。
+ * 默认只存本机,登录后由云同步引擎推送(本地优先),支持删除与分类汇总。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Delete, Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import { storage } from '@/utils/common'
 
 interface Bill {
   id: string
@@ -21,7 +22,6 @@ interface Bill {
 const CATS = ['餐饮', '交通', '购物', '居住', '娱乐', '医疗', '学习', '人情', '其他']
 const INC_CATS = ['工资', '奖金', '兼职', '理财', '红包', '其他']
 
-const KEY = 'utools_expense'
 const bills = reactive<{ list: Bill[] }>({ list: [] })
 
 const form = reactive({
@@ -53,7 +53,8 @@ const sorted = computed(() => [...monthBills.value].sort((a, b) => b.ts - a.ts))
 const catOptions = computed(() => (form.type === 'expense' ? CATS : INC_CATS))
 
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(bills.list))
+  // 走统一 storage 封装:写入后派发 utools:ls-mutated,云同步才能收到变更
+  storage.set('expense', bills.list)
 }
 
 function add() {
@@ -92,11 +93,7 @@ function shiftMonth(d: number) {
 }
 
 onMounted(() => {
-  try {
-    bills.list = JSON.parse(localStorage.getItem(KEY) || '[]')
-  } catch {
-    bills.list = []
-  }
+  bills.list = storage.get<Bill[]>('expense', [])
 })
 </script>
 
@@ -105,7 +102,7 @@ onMounted(() => {
     <div class="head">
       <div>
         <h3 class="title">记账本</h3>
-        <p class="sub">记录收支,查看本月结余与分类占比(数据仅存本机)</p>
+        <p class="sub">记录收支,查看本月结余与分类占比(默认仅存本机,登录后可云同步)</p>
       </div>
       <div class="month">
         <el-button size="small" @click="shiftMonth(-1)">上月</el-button>

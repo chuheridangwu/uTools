@@ -8,7 +8,8 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import Papa from 'papaparse'
 import ToolPage from '@/components/ToolPage.vue'
-import { downloadText } from '@/utils/common'
+import TaskProgress from '@/components/TaskProgress.vue'
+import { downloadText, formatSize } from '@/utils/common'
 
 const file = ref<File | null>(null)
 const rawText = ref('')
@@ -18,6 +19,8 @@ const hasHeader = ref(true)
 const delimiter = ref<'auto' | ',' | ';' | '\t' | '|'>('auto')
 const page = ref(1)
 const pageSize = ref(10)
+const parsing = ref(false)
+const parseText = ref('')
 
 const fileName = computed(() => file.value?.name ?? '')
 const totalRows = computed(() => rows.value.length)
@@ -57,12 +60,24 @@ function parse(text: string) {
   }
 }
 
-function onFile(f: File) {
+async function onFile(f: File) {
   file.value = f
+  // 大文件解析会占用主线程数秒:先让「解析中」浮层渲染一帧
+  const heavy = f.size > 1024 * 1024
+  if (heavy) {
+    parsing.value = true
+    parseText.value = `正在解析 ${formatSize(f.size)} CSV…`
+    await new Promise<void>((r) => requestAnimationFrame(() => r()))
+  }
   const r = new FileReader()
   r.onload = () => {
     rawText.value = String(r.result)
     parse(rawText.value)
+    parsing.value = false
+  }
+  r.onerror = () => {
+    parsing.value = false
+    ElMessage.error('文件读取失败')
   }
   r.readAsText(f, 'utf-8')
 }
@@ -139,6 +154,7 @@ const onUploadChange = (f: UploadFile) => onFile(f.raw as File)
         />
       </div>
     </el-card>
+    <TaskProgress :visible="parsing" :percent="0" label="正在解析 CSV" :detail="parseText" indeterminate />
   </ToolPage>
 </template>
 

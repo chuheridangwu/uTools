@@ -7,7 +7,9 @@ import type { UploadFile } from 'element-plus'
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import ToolPage from '@/components/ToolPage.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { baseName, downloadBlob, formatBytes } from '@/utils/common'
+import { useTaskProgress } from '@/utils/taskProgress'
 import { calcTargetSize, canvasToBlob, drawImageTo, loadImage, renameWithExt } from '@/utils/image'
 
 interface Item {
@@ -23,19 +25,28 @@ const quality = ref(90)
 const resizeMode = ref<'none' | 'percent'>('none')
 const percent = ref(100)
 const busy = ref(false)
+const task = useTaskProgress('正在转换图片')
 
 const acceptTypes = 'image/*'
 
 async function onFiles(files: FileList | File[]) {
   const arr = Array.from(files).filter((f) => f.type.startsWith('image/'))
   if (!arr.length) return
-  for (const f of arr) {
-    try {
-      const img = await loadImage(f)
-      items.value.push({ file: f, img })
-    } catch {
-      ElMessage.warning(`${f.name} 无法加载`)
+  // 多张时才有必要显示进度;单张一闪而过反而打扰
+  if (arr.length > 1) task.begin('正在读取图片')
+  try {
+    for (let i = 0; i < arr.length; i++) {
+      const f = arr[i]
+      try {
+        const img = await loadImage(f)
+        items.value.push({ file: f, img })
+      } catch {
+        ElMessage.warning(`${f.name} 无法加载`)
+      }
+      if (arr.length > 1) task.update(i + 1, arr.length, `${i + 1} / ${arr.length} 张`)
     }
+  } finally {
+    task.finish()
   }
 }
 
@@ -60,11 +71,16 @@ async function previewOne(it: Item) {
 /** 全部转换 */
 async function convertAll() {
   busy.value = true
+  task.begin('正在转换图片')
   try {
-    for (const it of items.value) await previewOne(it)
+    for (let i = 0; i < items.value.length; i++) {
+      await previewOne(items.value[i])
+      task.update(i + 1, items.value.length, `${i + 1} / ${items.value.length} 张`)
+    }
     ElMessage.success('全部转换完成')
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -75,14 +91,18 @@ function downloadOne(it: Item) {
 
 async function downloadAll() {
   busy.value = true
+  task.begin('正在转换并下载')
   try {
-    for (const it of items.value) {
+    for (let i = 0; i < items.value.length; i++) {
+      const it = items.value[i]
       if (!it.blob) it.blob = await convertOne(it)
+      task.update(i + 1, items.value.length, `${i + 1} / ${items.value.length} 张`)
       await new Promise((r) => setTimeout(r, 120)) // 避免浏览器拦截多文件下载
       downloadOne(it)
     }
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -168,6 +188,7 @@ const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
         共 {{ items.length }} 张,原始 {{ formatBytes(totalIn) }} → 转换后 {{ formatBytes(totalOut) }}
       </span>
     </div>
+    <TaskProgress v-bind="task.state" />
   </ToolPage>
 </template>
 

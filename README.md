@@ -108,6 +108,7 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 - **搜索**:`searchCatalogRanked` 按「名称精确 > 前缀 > 包含 > 拼音/别名 > 简介」评分排序;桌面搜索支持 ↑↓ 选择、Enter 打开、Esc 清空,并记录最近 6 条搜索历史(仅本机)。
 - **文件摘要**:哈希生成器支持任意文件,按 4MB 分块计算 MD5 / SHA-1 / SHA-256 / SHA-512,不整文件进内存、不上传。
 - **上传进度**:需要真正把文件发到服务器的功能走 `src/utils/upload.ts` 的 `sendWithProgress()`(XHR `upload.onprogress`),支持进度回调与 `AbortSignal` 取消;API 测试器的 multipart 文件上传会在地址栏下方显示「已发送 / 总大小 + 百分比」,JSON / 文本请求仍用 fetch。
+- **本地长任务进度**:文件在浏览器内处理(读取、转换、逐页重采样、GIF 编码、ZIP 打包等)可能耗时数秒,统一用 `src/utils/taskProgress.ts` 的 `useTaskProgress()` 配合 `src/components/TaskProgress.vue` 右下角浮层显示进度;已知条目数时按「已完成 / 总数」推进百分比,单次重活(如导出大图)用不确定进度条。ZIP 打包的 `buildZipAsync()` 会逐条目让出主线程,避免界面假死。
 - **PDF**:`pdfjs-dist` 负责解析与渲染(worker 入口 `src/pdfWorker.ts` 先装 `utils/pdfPolyfills.ts` 的垫片以兼容 Safari 18.x),`pdf-lib` 负责 PDF 工具箱的文档重写。
 
 ## 目录结构

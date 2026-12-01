@@ -9,7 +9,9 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
 import ToolPage from '@/components/ToolPage.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { downloadBlob } from '@/utils/common'
+import { useTaskProgress } from '@/utils/taskProgress'
 import { loadImage } from '@/utils/image'
 
 // gifenc 的 ESM 导出:GIFEncoder 系列(这里是函数式 API)
@@ -27,6 +29,7 @@ const fps = ref(10)
 const loops = ref(0) // 0 = 无限循环
 const bgColor = ref('#ffffff')
 const busy = ref(false)
+const task = useTaskProgress('正在生成 GIF')
 const gifUrl = ref('')
 
 function onFiles(files: FileList | File[]) {
@@ -60,8 +63,8 @@ function clearAll() {
   gifUrl.value = ''
 }
 
-/** 用 gifenc 合成 GIF Blob */
-async function buildGif(): Promise<Blob> {
+/** 用 gifenc 合成 GIF Blob;每处理若干帧让出主线程,便于刷新进度 */
+async function buildGif(onProgress?: (done: number, total: number, detail: string) => void): Promise<Blob> {
   if (!items.value.length) throw new Error('没有图片')
   const w = Math.max(16, targetWidth.value)
   // 用第一帧决定高度基准,但允许每帧等比缩放(高度可能不同,统一以第一张比例为基准会对不齐)
@@ -69,10 +72,15 @@ async function buildGif(): Promise<Blob> {
   const ratio = items.value[0].img.naturalHeight / items.value[0].img.naturalWidth
   const h = Math.max(16, Math.round(w * ratio))
   const bg = hexToRgb(bgColor.value)
+  const frameCount = items.value.length
+  const totalSteps = frameCount * 2
+  let done = 0
+  const yieldFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 
   const frames: Array<{ data: Uint8Array; palette: number[][] }> = []
   // 先把每帧都画到统一的 RGB 缓冲
-  for (const it of items.value) {
+  for (let i = 0; i < frameCount; i++) {
+    const it = items.value[i]
     const c = document.createElement('canvas')
     c.width = w
     c.height = h
@@ -87,15 +95,22 @@ async function buildGif(): Promise<Blob> {
     const palette = quantize(id.data, 256)
     const indexed = applyPalette(id.data, palette)
     frames.push({ data: indexed, palette })
+    done++
+    onProgress?.(done, totalSteps, `正在绘制第 ${i + 1} / ${frameCount} 帧`)
+    if ((i + 1) % 3 === 0) await yieldFrame()
   }
   const delay = Math.round(1000 / Math.max(1, fps.value))
   const encoder = GIFEncoder()
   encoder.setRepeat(loops.value) // 0 = 无限
-  for (const f of frames) {
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i]
     encoder.writeFrame(f.data, w, h, {
       palette: f.palette,
       delay,
     })
+    done++
+    onProgress?.(done, totalSteps, `正在编码第 ${i + 1} / ${frames.length} 帧`)
+    if ((i + 1) % 8 === 0) await yieldFrame()
   }
   encoder.finish()
   const bytes = encoder.bytes()
@@ -111,8 +126,9 @@ function hexToRgb(hex: string): [number, number, number] {
 async function generate() {
   if (!items.value.length) return ElMessage.warning('请先添加图片')
   busy.value = true
+  task.begin('正在生成 GIF')
   try {
-    const blob = await buildGif()
+    const blob = await buildGif((done, total, detail) => task.update(done, total, detail))
     if (gifUrl.value) URL.revokeObjectURL(gifUrl.value)
     gifUrl.value = URL.createObjectURL(blob)
     ;(window as unknown as { __lastGif?: Blob }).__lastGif = blob
@@ -121,6 +137,7 @@ async function generate() {
     ElMessage.error(`生成失败: ${(e as Error).message}`)
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -196,6 +213,7 @@ const onUploadChange = (f: UploadFile) => { const raw = f.raw; if (!raw) return;
         <el-button size="small" @click="clearAll" class="mt8">清空列表</el-button>
       </el-col>
     </el-row>
+    <TaskProgress v-bind="task.state" />
   </ToolPage>
 </template>
 

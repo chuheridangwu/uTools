@@ -708,6 +708,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **上传进度**:新增 `src/utils/upload.ts` 的 `sendWithProgress()`(XHR `upload.onprogress`,返回结构对齐 fetch:status / headers / body / timeMs,支持 `AbortSignal`)。API 测试器的 multipart 文件上传改走它,URL 行下方显示「已发送 / 总大小 + 百分比」进度条,发送完提示「文件已发送,等待响应…」,取消按钮走 `xhr.abort()`;JSON / 文本等非文件请求仍用 fetch,不显示进度条。multipart 的 `Content-Type: boundary` 由浏览器生成,不要手动设置。
 - **验证**:CDP 把上传限速到 1MB/s,上传 6MB 文件采样到 2%→99% 的平滑进度(41 个采样点),服务端实收 6,291,658 字节(6MB + multipart 开销),响应 200 OK;中途取消显示「请求已取消」;GET 小请求正常且无进度条;0 console error。
 
+### 2026-12-01 · 本地长任务统一进度
+
+- **通用能力**:新增 `src/utils/taskProgress.ts`(`useTaskProgress`:begin / update / setDetail / finish)与 `src/components/TaskProgress.vue`(右下角浮层,支持确定 / 不确定进度、百分比与明细),固定浮层不遮挡操作;`src/utils/zip.ts` 新增 `buildZipAsync()`,逐条目让出主线程并回报进度,原同步 `buildZip()` 保留给无需进度的场景。
+- **接入范围**:图片格式转换(读取 / 全部转换 / 全部下载)、图片压缩(多图聚合百分比)、图片批量处理、GIF 制作(绘制 + 编码两阶段)、图片转 PDF(逐张)、PDF 工具箱(合并 / 逐页缩略图 / 拆分 / 水印页码 / 压缩)、PDF 转图片(读取 + 打包)、长图拼图(导出大图,不确定进度)、CSV 查看器(>1MB 解析,不确定进度)、在线解压(解压已有进度;打包导出改为逐文件进度)、图片 / PDF 打包 ZIP 全部改为异步让出。
+- **设计取舍**:单张、一闪而过的操作不弹进度(如图片格式转换仅在多张时显示);本地解析类(Office 查看器)沿用原有 `v-loading` 文案;菜单元数据不变,仅补充 README 技术要点与本文件。
+- **验证**:`type-check` 0 错误、`npm run build` 通过;长任务浮层使用 `el-progress`(确定 / 不确定两种形态),不引入新依赖。
+
 ---
 
 ## 9. 下次接手推荐动作

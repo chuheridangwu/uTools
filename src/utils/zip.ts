@@ -30,6 +30,60 @@ export interface ZipEntry {
   data: Uint8Array
 }
 
+/** 生成单个条目的本地头与中央目录头 */
+function makeEntryHeads(
+  nameBytes: Uint8Array,
+  crc: number,
+  size: number,
+  offset: number,
+  dosTime: number,
+  dosDate: number,
+): { lh: Uint8Array; ch: Uint8Array } {
+  const lh = new Uint8Array(30 + nameBytes.length)
+  const lv = new DataView(lh.buffer)
+  lv.setUint32(0, 0x04034b50, true)
+  lv.setUint16(4, 20, true)
+  lv.setUint16(6, 0x0800, true)
+  lv.setUint16(8, 0, true)
+  lv.setUint16(10, dosTime, true)
+  lv.setUint16(12, dosDate, true)
+  lv.setUint32(14, crc, true)
+  lv.setUint32(18, size, true)
+  lv.setUint32(22, size, true)
+  lv.setUint16(26, nameBytes.length, true)
+  lv.setUint16(28, 0, true)
+  lh.set(nameBytes, 30)
+
+  const ch = new Uint8Array(46 + nameBytes.length)
+  const cv = new DataView(ch.buffer)
+  cv.setUint32(0, 0x02014b50, true)
+  cv.setUint16(4, 20, true)
+  cv.setUint16(6, 20, true)
+  cv.setUint16(8, 0x0800, true)
+  cv.setUint16(10, 0, true)
+  cv.setUint16(12, dosTime, true)
+  cv.setUint16(14, dosDate, true)
+  cv.setUint32(16, crc, true)
+  cv.setUint32(20, size, true)
+  cv.setUint32(24, size, true)
+  cv.setUint16(28, nameBytes.length, true)
+  cv.setUint32(42, offset, true)
+  ch.set(nameBytes, 46)
+  return { lh, ch }
+}
+
+/** 结尾的 EOCD 记录 */
+function makeEocd(count: number, cdSize: number, offset: number): Uint8Array {
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, count, true)
+  ev.setUint16(10, count, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, offset, true)
+  return eocd
+}
+
 /** 把多个文件打成一个 ZIP Blob(store 模式,兼容中文文件名) */
 export function buildZip(list: ZipEntry[]): Blob {
   const enc = new TextEncoder()
@@ -44,54 +98,50 @@ export function buildZip(list: ZipEntry[]): Blob {
     const data = f.data
     if (!data) continue
     const nameBytes = enc.encode(f.name)
-    const crc = crc32(data)
-
-    const lh = new Uint8Array(30 + nameBytes.length)
-    const lv = new DataView(lh.buffer)
-    lv.setUint32(0, 0x04034b50, true)
-    lv.setUint16(4, 20, true)
-    lv.setUint16(6, 0x0800, true)
-    lv.setUint16(8, 0, true)
-    lv.setUint16(10, dosTime, true)
-    lv.setUint16(12, dosDate, true)
-    lv.setUint32(14, crc, true)
-    lv.setUint32(18, data.length, true)
-    lv.setUint32(22, data.length, true)
-    lv.setUint16(26, nameBytes.length, true)
-    lv.setUint16(28, 0, true)
-    lh.set(nameBytes, 30)
-
-    const ch = new Uint8Array(46 + nameBytes.length)
-    const cv = new DataView(ch.buffer)
-    cv.setUint32(0, 0x02014b50, true)
-    cv.setUint16(4, 20, true)
-    cv.setUint16(6, 20, true)
-    cv.setUint16(8, 0x0800, true)
-    cv.setUint16(10, 0, true)
-    cv.setUint16(12, dosTime, true)
-    cv.setUint16(14, dosDate, true)
-    cv.setUint32(16, crc, true)
-    cv.setUint32(20, data.length, true)
-    cv.setUint32(24, data.length, true)
-    cv.setUint16(28, nameBytes.length, true)
-    cv.setUint32(42, offset, true)
-    ch.set(nameBytes, 46)
-
+    const { lh, ch } = makeEntryHeads(nameBytes, crc32(data), data.length, offset, dosTime, dosDate)
     local.push(lh, data)
     central.push(ch)
     offset += lh.length + data.length
   }
 
   const cdSize = central.reduce((n, c) => n + c.length, 0)
-  const eocd = new Uint8Array(22)
-  const ev = new DataView(eocd.buffer)
-  ev.setUint32(0, 0x06054b50, true)
-  ev.setUint16(8, list.length, true)
-  ev.setUint16(10, list.length, true)
-  ev.setUint32(12, cdSize, true)
-  ev.setUint32(16, offset, true)
+  return new Blob([...local, ...central, makeEocd(list.length, cdSize, offset)] as BlobPart[], { type: 'application/zip' })
+}
 
-  return new Blob([...local, ...central, eocd] as BlobPart[], { type: 'application/zip' })
+/**
+ * 与 buildZip 结果一致,但逐条目让出主线程并回报进度。
+ * 大批图片 / PDF 转图片打包时避免界面长时间假死。
+ */
+export async function buildZipAsync(
+  list: ZipEntry[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<Blob> {
+  const enc = new TextEncoder()
+  const local: Uint8Array[] = []
+  const central: Uint8Array[] = []
+  const now = new Date()
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2)) & 0xffff
+  const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xffff
+  let offset = 0
+  let done = 0
+  const total = list.length
+
+  for (const f of list) {
+    const data = f.data
+    if (!data) continue
+    const nameBytes = enc.encode(f.name)
+    const { lh, ch } = makeEntryHeads(nameBytes, crc32(data), data.length, offset, dosTime, dosDate)
+    local.push(lh, data)
+    central.push(ch)
+    offset += lh.length + data.length
+    done++
+    onProgress?.(done, total)
+    // CRC32 与拷贝都是同步重活,定期让出一帧刷新进度
+    if (done % 4 === 0) await new Promise<void>((r) => requestAnimationFrame(() => r()))
+  }
+
+  const cdSize = central.reduce((n, c) => n + c.length, 0)
+  return new Blob([...local, ...central, makeEocd(total, cdSize, offset)] as BlobPart[], { type: 'application/zip' })
 }
 
 /** 触发浏览器下载一个 Blob */

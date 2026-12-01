@@ -32,6 +32,7 @@ const zipBuffer = shallowRef<ArrayBuffer | null>(null)
 const fileName = ref('')
 const fileSize = ref(0)
 const busy = ref(false)
+const busyLabel = ref('解压中')
 const progress = ref(0)
 const keyword = ref('')
 const dragOver = ref(false)
@@ -173,6 +174,7 @@ async function loadFile(file: File | undefined | null) {
   }
   clearAll()
   busy.value = true
+  busyLabel.value = '解压中'
   fileName.value = file.name
   fileSize.value = file.size
   try {
@@ -297,8 +299,8 @@ function crc32(data: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0
 }
 
-/** 用 store(不压缩)写一个 ZIP,只为把多个文件一次性交给浏览器 */
-function buildZip(list: Entry[]): Blob {
+/** 用 store(不压缩)写一个 ZIP,只为把多个文件一次性交给浏览器;逐文件回调节奏,便于刷新进度 */
+async function buildZip(list: Entry[], onProgress?: (done: number, total: number) => void): Promise<Blob> {
   const enc = new TextEncoder()
   const local: Uint8Array<ArrayBuffer>[] = []
   const central: Uint8Array<ArrayBuffer>[] = []
@@ -306,6 +308,7 @@ function buildZip(list: Entry[]): Blob {
   const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2)) & 0xffff
   const dosDate = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xffff
   let offset = 0
+  let done = 0
 
   for (const f of list) {
     const data = f.data
@@ -347,6 +350,10 @@ function buildZip(list: Entry[]): Blob {
     local.push(lh, data)
     central.push(ch)
     offset += lh.length + data.length
+    done++
+    onProgress?.(done, list.length)
+    // 大文件打包(CRC 计算 + 拷贝)会让主线程卡顿,定期让出一帧刷新进度条
+    if (done % 8 === 0) await new Promise<void>((r) => requestAnimationFrame(() => r()))
   }
 
   const cdSize = central.reduce((n, c) => n + c.length, 0)
@@ -361,20 +368,33 @@ function buildZip(list: Entry[]): Blob {
   return new Blob([...local, ...central, eocd], { type: 'application/zip' })
 }
 
-function exportZip() {
+async function exportZip() {
   const list = files.value.filter((e) => e.status === 'ok' && e.data)
   if (!list.length) {
     ElMessage.info('没有可导出的文件')
     return
   }
-  const blob = buildZip(list)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `unzipped-${Date.now()}.zip`
-  a.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000)
-  ElMessage.success(`已打包 ${list.length} 个文件`)
+  busy.value = true
+  busyLabel.value = '正在打包'
+  progress.value = 0
+  try {
+    const blob = await buildZip(list, (done, total) => {
+      progress.value = total ? Math.round((done / total) * 100) : 0
+    })
+    progress.value = 100
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `unzipped-${Date.now()}.zip`
+    a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000)
+    ElMessage.success(`已打包 ${list.length} 个文件`)
+  } catch (e) {
+    ElMessage.error(`打包失败: ${(e as Error).message}`)
+  } finally {
+    busy.value = false
+    busyLabel.value = '解压中'
+  }
 }
 
 onBeforeUnmount(closePreview)
@@ -406,7 +426,7 @@ onBeforeUnmount(closePreview)
 
     <div v-if="busy" class="progress">
       <div class="bar"><div class="bar-in" :style="{ width: progress + '%' }" /></div>
-      <span class="p-text">解压中 {{ progress }}%</span>
+      <span class="p-text">{{ busyLabel }} {{ progress }}%</span>
     </div>
 
     <div v-if="fileName && !busy" class="filebar">

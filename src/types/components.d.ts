@@ -67,6 +67,7 @@ declare module 'vue' {
     SettingsPage: typeof import('./../components/desktop/SettingsPage.vue')['default']
     Sidebar: typeof import('./../components/Sidebar.vue')['default']
     StorePage: typeof import('./../components/desktop/StorePage.vue')['default']
+    TaskProgress: typeof import('./../components/TaskProgress.vue')['default']
     ToolCard: typeof import('./../components/ToolCard.vue')['default']
     ToolPage: typeof import('./../components/ToolPage.vue')['default']
   }

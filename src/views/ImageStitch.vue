@@ -13,7 +13,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close, Delete, Download, Plus, RefreshLeft, UploadFilled } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { downloadBlob } from '@/utils/common'
+import { useTaskProgress } from '@/utils/taskProgress'
 import {
   COLLAGE_LAYOUTS,
   COLLAGE_LAYOUT_MAP,
@@ -35,6 +37,8 @@ import {
   type Rect,
   type WatermarkOptions,
 } from '@/utils/collage'
+
+const task = useTaskProgress('正在导出图片')
 
 /* ------------------------------ 比例预设 ------------------------------ */
 
@@ -637,7 +641,9 @@ function buildCanvas(): HTMLCanvasElement {
 }
 
 async function download() {
+  task.begin('正在导出图片', true)
   try {
+    await new Promise<void>((r) => requestAnimationFrame(() => r()))
     const canvas = buildCanvas()
     const isPng = quality.value === 'png'
     const type = isPng ? 'image/png' : 'image/jpeg'
@@ -649,11 +655,15 @@ async function download() {
     ElMessage.success(`已导出 ${canvas.width}×${canvas.height}`)
   } catch (e) {
     ElMessage.error(`导出失败: ${(e as Error).message}`)
+  } finally {
+    task.finish()
   }
 }
 
 async function copyToClipboard() {
+  task.begin('正在生成图片', true)
   try {
+    await new Promise<void>((r) => requestAnimationFrame(() => r()))
     const canvas = buildCanvas()
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('生成失败'))), 'image/png')
@@ -674,6 +684,8 @@ async function copyToClipboard() {
   } catch (e) {
     const msg = (e as Error).message === 'timeout' ? '剪贴板写入超时' : '浏览器可能未授权剪贴板写入'
     ElMessage.error(`复制失败:${msg},请改用「下载图片」`)
+  } finally {
+    task.finish()
   }
 }
 
@@ -1083,6 +1095,7 @@ watch(stageSize, () => void redrawWatermark())
 
       <div v-if="dragging" class="st-drop-tip">松开即可加入图片</div>
     </div>
+    <TaskProgress v-bind="task.state" />
   </ToolPage>
 </template>
 

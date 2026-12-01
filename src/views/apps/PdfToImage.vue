@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Picture, RefreshLeft } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
-import { buildZip, downloadBlob } from '@/utils/zip'
+import { buildZipAsync, downloadBlob } from '@/utils/zip'
 
 /* ------------------------------ 状态 ------------------------------ */
 const fileInput = ref<HTMLInputElement>()
@@ -269,17 +269,32 @@ function pageName(p: PageImg): string {
 
 function downloadPage(p: PageImg) { downloadBlob(p.blob, pageName(p)) }
 
-function downloadAll(): void {
+async function downloadAll(): Promise<void> {
   if (!hasData.value) return
   const list = pages.value.map((p) => ({ name: pageName(p), data: new Uint8Array(p.w * p.h) }))
-  void (async () => {
+  busy.value = true
+  progress.value = 0
+  progressText.value = '正在读取图片…'
+  const totalSteps = list.length + 1
+  try {
     // Blob → ArrayBuffer → Uint8Array(zip 打包需要字节)
     for (let i = 0; i < list.length; i++) {
       list[i].data = new Uint8Array(await pages.value[i].blob.arrayBuffer())
+      progress.value = Math.round(((i + 1) / totalSteps) * 100)
+      progressText.value = `正在读取图片 ${i + 1}/${list.length}`
     }
-    downloadBlob(buildZip(list), `${fileName.value || 'pdf'}-图片-${Date.now()}.zip`)
+    progressText.value = '正在打包 ZIP…'
+    const blob = await buildZipAsync(list, (done, total) => {
+      progress.value = Math.round(((list.length + done / Math.max(1, total)) / totalSteps) * 100)
+    })
+    downloadBlob(blob, `${fileName.value || 'pdf'}-图片-${Date.now()}.zip`)
     ElMessage.success(`已打包 ${list.length} 张图片`)
-  })()
+  } catch (e) {
+    ElMessage.error(`打包失败: ${(e as Error).message}`)
+  } finally {
+    busy.value = false
+    progressText.value = ''
+  }
 }
 
 function downloadStitch() {

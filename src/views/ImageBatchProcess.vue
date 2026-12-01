@@ -9,8 +9,10 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete as DeleteIcon } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { downloadBlob, formatBytes } from '@/utils/common'
-import { buildZip } from '@/utils/zip'
+import { buildZipAsync } from '@/utils/zip'
+import { useTaskProgress } from '@/utils/taskProgress'
 import { calcTargetSize, canvasToBlob, drawImageTo, loadImage, renameWithExt } from '@/utils/image'
 
 interface Row {
@@ -28,6 +30,7 @@ const resizeMode = ref<'percent' | 'width'>('percent')
 const percent = ref(60)
 const targetWidth = ref(1280)
 const busy = ref(false)
+const task = useTaskProgress('正在处理图片')
 
 /* --------------------------- 重命名与打包 --------------------------- */
 /** 命名模式:keep = 保留原名;prefix = 前缀+序号;date = 日期+序号;seq = 纯序号 */
@@ -52,30 +55,33 @@ function outBaseName(i: number, origName: string): string {
 
 async function downloadAll() {
   if (!rows.value.length) return
-  if (!packZip.value) {
-    // 原行为:逐个延迟触发下载
-    for (let i = 0; i < rows.value.length; i++) {
-      const r = rows.value[i]
-      if (!r.blob) await processOne(r)
-      await new Promise((res) => setTimeout(res, 120))
-      downloadBlob(r.blob!, outBaseName(i, r.file.name) + '.' + extOf(fmt.value))
-    }
-    return
-  }
-  // 打包下载
   busy.value = true
+  task.begin('正在准备下载')
   try {
     const entries: Array<{ name: string; data: Uint8Array }> = []
+    const totalSteps = rows.value.length + (packZip.value ? 1 : 0)
     for (let i = 0; i < rows.value.length; i++) {
       const r = rows.value[i]
       if (!r.blob) await processOne(r)
-      const buf = new Uint8Array(await r.blob!.arrayBuffer())
-      entries.push({ name: outBaseName(i, r.file.name) + '.' + extOf(fmt.value), data: buf })
+      if (packZip.value) {
+        const buf = new Uint8Array(await r.blob!.arrayBuffer())
+        entries.push({ name: outBaseName(i, r.file.name) + '.' + extOf(fmt.value), data: buf })
+      } else {
+        await new Promise((res) => setTimeout(res, 120))
+        downloadBlob(r.blob!, outBaseName(i, r.file.name) + '.' + extOf(fmt.value))
+      }
+      task.update(i + 1, totalSteps, `${i + 1} / ${rows.value.length} 张`)
     }
-    downloadBlob(buildZip(entries), `images-${entries.length}张-${Date.now()}.zip`)
-    ElMessage.success(`已打包 ${entries.length} 张为 ZIP`)
+    if (packZip.value) {
+      const blob = await buildZipAsync(entries, (done, total) => {
+        task.update(rows.value.length + done / Math.max(1, total), totalSteps, `正在打包 ZIP ${done}/${total}`)
+      })
+      downloadBlob(blob, `images-${entries.length}张-${Date.now()}.zip`)
+      ElMessage.success(`已打包 ${entries.length} 张为 ZIP`)
+    }
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -111,11 +117,16 @@ async function processOne(r: Row): Promise<void> {
 async function processAll() {
   if (!rows.value.length) return ElMessage.warning('请先添加图片')
   busy.value = true
+  task.begin('正在处理图片')
   try {
-    for (const r of rows.value) await processOne(r)
+    for (let i = 0; i < rows.value.length; i++) {
+      await processOne(rows.value[i])
+      task.update(i + 1, rows.value.length, `${i + 1} / ${rows.value.length} 张`)
+    }
     ElMessage.success('处理完成')
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -255,6 +266,7 @@ const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
     <div v-if="rows.length" class="mt12 stats">
       原始 {{ formatBytes(totalIn) }} → 处理后 {{ formatBytes(totalOut) }},累计节省 {{ formatBytes(saved) }}({{ savedPct }}%)
     </div>
+    <TaskProgress v-bind="task.state" />
   </ToolPage>
 </template>
 

@@ -4,9 +4,10 @@
  * 批量压缩 JPEG / PNG / WebP:调节质量与最大宽度,实时显示压缩前后
  * 体积与节省比例,可单独下载或一键打包下载,全部在本机完成不上传。
  */
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { Download, Picture, RefreshLeft, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import TaskProgress from '@/components/TaskProgress.vue'
 
 interface Item {
   id: string
@@ -26,6 +27,14 @@ interface Item {
 const fileRef = ref<HTMLInputElement>()
 const items = ref<Item[]>([])
 const globalCfg = reactive({ quality: 80, maxW: 0, format: 'keep' })
+
+/** 批量压缩的聚合进度(单张时用行内「压缩中…」即可) */
+const busyCount = computed(() => items.value.filter((it) => it.busy).length)
+const taskVisible = computed(() => items.value.length > 1 && busyCount.value > 0)
+const taskPercent = computed(() =>
+  items.value.length ? Math.round(((items.value.length - busyCount.value) / items.value.length) * 100) : 0,
+)
+const taskDetail = computed(() => `${items.value.length - busyCount.value} / ${items.value.length} 张`)
 
 function pickFiles() {
   fileRef.value?.click()
@@ -223,6 +232,12 @@ function clearAll() {
     </div>
 
     <p class="foot">说明:PNG 为无损格式,质量参数仅影响 JPEG / WebP;把 PNG 转为 JPEG / WebP 通常可大幅减小体积;图片全程在本机内存中处理。</p>
+    <TaskProgress
+      :visible="taskVisible"
+      :percent="taskPercent"
+      label="正在压缩图片"
+      :detail="taskDetail"
+    />
   </div>
 </template>
 

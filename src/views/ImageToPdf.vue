@@ -9,7 +9,9 @@ import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { jsPDF } from 'jspdf'
 import ToolPage from '@/components/ToolPage.vue'
+import TaskProgress from '@/components/TaskProgress.vue'
 import { downloadBlob } from '@/utils/common'
+import { useTaskProgress } from '@/utils/taskProgress'
 import { loadImage } from '@/utils/image'
 
 interface Item {
@@ -22,6 +24,7 @@ const pageSize = ref<'a4' | 'image'>('a4')
 const orientation = ref<'p' | 'l'>('p')
 const margin = ref(20)
 const busy = ref(false)
+const task = useTaskProgress('正在生成 PDF')
 
 const PT = { a4: { w: 595.28, h: 841.89 } } // A4 单位 pt
 
@@ -54,9 +57,11 @@ async function generate() {
     return
   }
   busy.value = true
+  task.begin('正在生成 PDF')
   try {
     let doc: jsPDF | null = null
-    for (const it of items.value) {
+    for (let i = 0; i < items.value.length; i++) {
+      const it = items.value[i]
       // 页面尺寸
       let pw: number
       let ph: number
@@ -96,12 +101,14 @@ async function generate() {
         fmt = 'JPEG'
       }
       doc.addImage(dataUrl, fmt, (pw - dw) / 2, (ph - dh) / 2, dw, dh)
+      task.update(i + 1, items.value.length, `${i + 1} / ${items.value.length} 张`)
     }
     const blob = doc!.output('blob')
     downloadBlob(blob, `images-${Date.now()}.pdf`)
     ElMessage.success('PDF 已生成')
   } finally {
     busy.value = false
+    task.finish()
   }
 }
 
@@ -183,6 +190,7 @@ const onUploadChange = (f: UploadFile) => { const raw = f.raw; if (!raw) return;
         </div>
       </div>
     </div>
+    <TaskProgress v-bind="task.state" />
   </ToolPage>
 </template>
 

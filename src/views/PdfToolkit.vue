@@ -12,13 +12,20 @@ import { ElMessage } from 'element-plus'
 import { PDFDocument, degrees } from 'pdf-lib'
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
 import ToolPage from '@/components/ToolPage.vue'
-import { buildZip, downloadBlob } from '@/utils/zip'
+import { buildZipAsync, downloadBlob } from '@/utils/zip'
 
 /* ------------------------------ 通用状态 ------------------------------ */
 type TabKey = 'merge' | 'organize' | 'stamp' | 'protect' | 'read'
 const activeTab = ref<TabKey>('merge')
 const busy = ref(false)
 const busyText = ref('')
+/** 长任务百分比;null = 无法量化(显示不确定进度条) */
+const busyPercent = ref<number | null>(null)
+
+/** 推进 busy 遮罩里的进度条 */
+function setBusyProgress(done: number, total: number) {
+  busyPercent.value = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : null
+}
 
 /** 文件选择框引用:按钮 @click 主动触发(不能用 <label> 包 <el-button>,button 是交互元素,label 不会转发点击) */
 const mergeInput = ref<HTMLInputElement>()
@@ -110,14 +117,18 @@ async function doMerge() {
   }
   busy.value = true
   busyText.value = '正在合并…'
+  busyPercent.value = 0
   try {
     const out = await PDFDocument.create()
-    for (const item of mergeList.value) {
+    for (let i = 0; i < mergeList.value.length; i++) {
+      const item = mergeList.value[i]
       const src = await PDFDocument.load(item.bytes, { ignoreEncryption: true })
       const copied = await out.copyPages(src, src.getPageIndices())
       copied.forEach((p) => out.addPage(p))
+      setBusyProgress(i + 1, mergeList.value.length)
     }
     const bytes = await out.save()
+    busyPercent.value = 100
     downloadBlob(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }), `合并-${mergeList.value.length}个文件.pdf`)
     ElMessage.success(`已合并 ${mergeList.value.length} 个文件,共 ${mergeTotalPages.value} 页`)
   } catch (err) {
@@ -125,6 +136,7 @@ async function doMerge() {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -162,6 +174,7 @@ async function onWorkPick(e: Event) {
   }
   busy.value = true
   busyText.value = '正在解析 PDF…'
+  busyPercent.value = 0
   workPages.value = []
   workFile.value = f
   workBytes.value = null
@@ -183,6 +196,7 @@ async function onWorkPick(e: Event) {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -191,6 +205,8 @@ async function renderThumbs(doc: PDFDocumentProxy) {
   const list: WorkPage[] = []
   for (let i = 1; i <= doc.numPages; i++) {
     thumbProgress.value = `正在生成缩略图 ${i}/${doc.numPages}…`
+    busyText.value = thumbProgress.value
+    setBusyProgress(i - 1, doc.numPages)
     const page = await doc.getPage(i)
     const base = page.getViewport({ scale: 1 })
     const scale = 150 / base.width
@@ -203,6 +219,7 @@ async function renderThumbs(doc: PDFDocumentProxy) {
   }
   workPages.value = list
   thumbProgress.value = ''
+  setBusyProgress(doc.numPages, doc.numPages)
 }
 
 const selectedCount = computed(() => workPages.value.filter((p) => p.selected).length)
@@ -236,6 +253,7 @@ async function exportOrganized() {
   }
   busy.value = true
   busyText.value = '正在导出…'
+  busyPercent.value = null
   try {
     const bytes = await buildOrganizedBytes(kept)
     downloadBlob(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }), baseName() + '-整理.pdf')
@@ -245,6 +263,7 @@ async function exportOrganized() {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -258,19 +277,27 @@ async function exportSplitZip() {
   }
   busy.value = true
   busyText.value = '正在拆分…'
+  busyPercent.value = 0
   try {
     const entries: Array<{ name: string; data: Uint8Array }> = []
+    const totalSteps = kept.length + 1
     for (let i = 0; i < kept.length; i++) {
       const bytes = await buildOrganizedBytes([kept[i]])
       entries.push({ name: `${baseName()}-第${i + 1}页.pdf`, data: bytes })
+      setBusyProgress(i + 1, totalSteps)
     }
-    downloadBlob(buildZip(entries), `${baseName()}-拆分.zip`)
+    busyText.value = '正在打包 ZIP…'
+    const blob = await buildZipAsync(entries, (done, total) => {
+      setBusyProgress(kept.length + done / Math.max(1, total), totalSteps)
+    })
+    downloadBlob(blob, `${baseName()}-拆分.zip`)
     ElMessage.success(`已拆分为 ${entries.length} 个 PDF`)
   } catch (err) {
     ElMessage.error(`拆分失败: ${(err as Error).message}`)
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -353,6 +380,7 @@ async function applyStamp() {
   if (!workBytes.value) return
   busy.value = true
   busyText.value = '正在写入水印/页码…'
+  busyPercent.value = 0
   try {
     const doc = await PDFDocument.load(workBytes.value, { ignoreEncryption: true })
     const pages = doc.getPages()
@@ -399,6 +427,7 @@ async function applyStamp() {
         const y = pos.startsWith('bottom') ? margin : height - png.h - margin
         page.drawImage(img, { x, y, width: png.w, height: png.h, opacity: 1 })
       }
+      setBusyProgress(i + 1, total)
     }
 
     const bytes = await doc.save()
@@ -409,6 +438,7 @@ async function applyStamp() {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -438,6 +468,7 @@ async function compressPdf() {
   }
   busy.value = true
   busyText.value = '正在压缩…'
+  busyPercent.value = 0
   try {
     // 逐页用 pdf.js 渲染成 canvas,再重建文档
     const pj = await loadPdfjs()
@@ -463,6 +494,7 @@ async function compressPdf() {
       const origVp = page.getViewport({ scale: 1 })
       const p = out.addPage([origVp.width, origVp.height])
       p.drawImage(img, { x: 0, y: 0, width: origVp.width, height: origVp.height })
+      setBusyProgress(i, doc.numPages)
     }
     const bytes = await out.save({ useObjectStreams: true })
     const after = bytes.length
@@ -478,6 +510,7 @@ async function compressPdf() {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -527,6 +560,7 @@ async function protectRun() {
     }
     busy.value = true
     busyText.value = '正在加密…'
+    busyPercent.value = null
     try {
       const plain = new Uint8Array(await workFile.value.arrayBuffer())
       const salt = crypto.getRandomValues(new Uint8Array(16))
@@ -548,6 +582,7 @@ async function protectRun() {
     } finally {
       busy.value = false
       busyText.value = ''
+      busyPercent.value = null
     }
     return
   }
@@ -558,6 +593,7 @@ async function protectRun() {
   }
   busy.value = true
   busyText.value = '正在解密…'
+  busyPercent.value = null
   try {
     const data = new Uint8Array(await workFile.value.arrayBuffer())
     const magic = new TextDecoder().decode(data.slice(0, 4))
@@ -574,6 +610,7 @@ async function protectRun() {
   } finally {
     busy.value = false
     busyText.value = ''
+    busyPercent.value = null
   }
 }
 
@@ -905,7 +942,18 @@ onBeforeUnmount(() => {
     </el-tabs>
 
     <!-- 全局处理遮罩 -->
-    <div v-if="busy && busyText" class="busy-mask" v-loading="true" :element-loading-text="busyText" />
+    <div v-if="busy && busyText" class="busy-mask">
+      <div class="busy-card">
+        <div class="busy-text">{{ busyText }}</div>
+        <el-progress
+          :percentage="busyPercent ?? 0"
+          :indeterminate="busyPercent === null"
+          :show-text="busyPercent !== null"
+          :stroke-width="8"
+          style="width: 260px"
+        />
+      </div>
+    </div>
   </ToolPage>
 </template>
 
@@ -994,6 +1042,22 @@ onBeforeUnmount(() => {
   position: fixed;
   inset: 0;
   z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: rgba(0, 0, 0, 0.25);
+}
+.busy-card {
+  width: min(320px, calc(100vw - 48px));
+  padding: 18px 20px 16px;
+  border-radius: 12px;
+  background: var(--el-bg-color-overlay, #fff);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22);
+  text-align: center;
+}
+.busy-text {
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--el-text-color-primary);
 }
 </style>

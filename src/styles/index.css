@@ -57,6 +57,8 @@ body {
     height: auto;
     min-height: 100%;
   }
+  /* 桌面模式整页工具:缩小页边距,给固定返回按钮留出空间 */
+  .tool-page { padding: 14px 12px 32px; }
 }
 
 /* ---------- 通用布局工具类 ---------- */

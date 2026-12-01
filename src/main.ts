@@ -5,6 +5,7 @@ import './styles/index.css'
 import './styles/desktop-pages.css'
 import App from './App.vue'
 import router from './router'
+import { setupPwa } from './utils/pwa'
 
 const app = createApp(App)
 
@@ -27,13 +28,7 @@ app.use(router)
 app.mount('#app')
 
 /**
- * PWA:仅生产环境注册 Service Worker。
- * 开发环境不注册,避免本地调试被缓存干扰;更新策略为「下一次访问生效」(见 public/sw.js)。
+ * PWA:仅生产环境注册 Service Worker,并在有新版本时提示用户刷新。
+ * 开发环境不注册,避免本地调试被缓存干扰(详见 src/utils/pwa.ts)。
  */
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('[pwa] service worker 注册失败:', err)
-    })
-  })
-}
+setupPwa()

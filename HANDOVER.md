@@ -104,7 +104,9 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 **稳定性 / PWA / 搜索 / 文件哈希**(2026-12-01,本轮):
 - 路由 `afterEach` 动态设置 `document.title`(工具页不再统一显示站点名);`router.onError` 对发版后懒加载 chunk 404 自动刷新一次,`sessionStorage` 标记防循环。
 - `main.ts` 增加 Vue 全局 `errorHandler` 与 `unhandledrejection` 日志;`storage.set` 写入失败时派发 `utools:storage-error`,App.vue 统一提示「存储已满」。
-- PWA:`public/manifest.webmanifest` + `public/sw.js`(生产环境注册),导航网络优先、带 hash 资源缓存优先;图标由 `scripts/gen-icons.mjs` 生成(零依赖)。已实测断网 reload 仍可打开桌面。
+- PWA:`public/manifest.webmanifest` + `public/sw.js`(生产环境注册,入口 `src/utils/pwa.ts`),导航网络优先、带 hash 资源缓存优先;图标由 `scripts/gen-icons.mjs` 生成(零依赖)。已实测断网 reload 仍可打开桌面。新版本默认等待,右下角提示「发现新版本 / 立即刷新」,用户确认后 `SKIP_WAITING` + 自动刷新;已实测「旧 SW 控制 → 构建新版本 → 出现提示 → 点击刷新 → 缓存切换」全链路。
+- 窄屏:桌面首页 ≤720px 收紧顶栏 / 搜索 / 网格、Dock 隐藏滚动条;应用窗口 ≤640px 全屏;商店 / 添加 / 设置内页搜索框换行、卡片单列;经典模式侧边栏 ≤768px 变抽屉。390×844 视口实测无横向溢出,抽屉开合、返回按钮与标题不重叠。
+- 应用窗口:双击标题栏 / 绿灯 / 右上角按钮最大化,按应用记住状态(`utools_win-max`);切换应用时重置内容滚动位置。
 - 搜索:新增 `scoreCatalog` / `searchCatalogRanked`,桌面搜索 ↑↓/Enter/Esc + 最近 6 条搜索历史,商店搜索保持相关度排序。
 - 哈希生成器新增文件摘要(4MB 分块 + 进度条,MD5/SHA-1/256/512),已用 `hello` 文件实测摘要与标准值一致。
 - 性能:`highlight.js` 改为按需语言,`vendor-markdown` 1.03MB → 197KB(gzip 329KB → 59KB)。
@@ -240,6 +242,7 @@ src/
   router/index.ts                # import.meta.glob 动态路由 + ?p= query 深链接
   services/supabase.ts           # Supabase 客户端(动态加载;未配置 env 返回 null)
   utils/zip.ts                   # 纯前端 ZIP 打包(在线解压 / PDF 转图片 / PDF 工具箱 / 批量处理共用)
+  utils/pwa.ts                   # Service Worker 注册 + 「发现新版本 / 立即刷新」
   styles/desktop-pages.css       # 整页共用样式(--zt-* 变量,亮/暗两套)
   views/apps/*.vue               # 桌面应用视图
   views/*.vue                    # 31 个路由工具视图 + Home
@@ -270,7 +273,7 @@ src/
 
 **设置(整页)**:外观与壁纸、隐藏应用管理(可恢复)、桌面布局与交互偏好、自定义站点、本地数据用量、导出 / 导入 JSON 备份。
 
-**窗口**:应用以浮层窗口打开,可拖动、可关闭,加载态占位;路由工具与桌面应用共用 `AppIcon`。工作区 / 画布 / 阅读类应用(见 `appCatalog.ts` 的 `FULLSCREEN_APPS`,共 16 个)以**独立路径二级页**打开:桌面模式下 `App.vue` 命中路径即渲染 `<router-view>` 全屏页(左上角浮动返回),浏览器返回回来源页;其余应用保持 1100px 圆角浮层。
+**窗口**:应用以浮层窗口打开,可最大化(双击标题栏 / 绿灯 / 右上角按钮,按应用记忆状态)、可关闭,加载态占位;路由工具与桌面应用共用 `AppIcon`。工作区 / 画布 / 阅读类应用(见 `appCatalog.ts` 的 `FULLSCREEN_APPS`,共 16 个)以**独立路径二级页**打开:桌面模式下 `App.vue` 命中路径即渲染 `<router-view>` 全屏页(左上角浮动返回),浏览器返回回来源页;其余应用保持 1100px 圆角浮层。
 
 **111 个应用**:覆盖效率 / 开发 / 设计 / 生活 / 文本 / 图片(含 PDF 转图片、证件照制作)/ 数据文件(含 Office 文档预览、PDF 工具箱)/ 局域网八类。
 
@@ -671,6 +674,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - `pullAll` 新判定:待推 scope 跳过覆盖;本地有内容但无同步时间且属于用户数据 → 补推;采用云端后 `markLocalTime(row.updated_at)`;`push` 成功后才记本地时间。
 - 验证:esbuild 打包 + 假 localStorage / 假 Supabase,7 个场景全过;真实 Supabase 登录待复验。
 
+### 2026-12-01 · PWA 更新提示 / 窄屏适配 / 窗口最大化(第二批体验优化)
+
+- **PWA 更新提示**:新增 `src/utils/pwa.ts`;新 SW 安装后等待,检测到 `waiting` 时由 App.vue 弹出「发现新版本 / 立即刷新」,确认后 `postMessage({ type: 'SKIP_WAITING' })` → `controllerchange` → reload;`public/sw.js` 增加 message 处理。页面重新可见时最多每 10 分钟 `reg.update()` 一次。实测旧 SW 控制下重新构建 → 出现提示 → 点击 → 缓存版本切换。
+- **窄屏**:`DesktopHome.vue` ≤720px 收紧顶栏(按钮只留图标)、时钟隐藏日期、搜索下移、图标网格 minmax 84px、Dock 隐藏滚动条;`AppWindow.vue` ≤640px 全屏、内容内边距 12px;`desktop-pages.css` ≤720px 搜索框换行、卡片单列、墙纸两列;经典模式侧边栏 ≤768px 变抽屉(遮罩 + 切路由自动关闭),`.tool-page` 移动端缩小边距、`.dt-page` 预留返回按钮高度。
+- **窗口交互**:`AppWindow.vue` 双击标题栏 / 绿灯 / 右上角按钮最大化,按应用持久化(`utools_win-max`),切换应用时重置内容滚动;`.win-body` 加 `overscroll-behavior: contain`。
+- **验证**:CDP 模拟 390×844 实测首页(4 列、无横向溢出)、商店(单列、搜索框 354px)、应用窗口(390×844 全屏)、经典抽屉(隐藏 -264 → 打开 none,导航可见)、`/json-viewer` 返回按钮与标题不重叠;桌面 1000×700 网格 8 列不变;`type-check` / `build` 通过,无 console error。
+
 ---
 
 ## 9. 下次接手推荐动作
@@ -679,4 +689,4 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② `xlsx` 是否换 `exceljs`;③ 两组同名应用是否改名;④ pinia 4 / vue-router 5 / TypeScript 7 大版本升级。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-12-01):云同步三 scope 已修复(本地优先 + 补推,待真实账号端到端复验)→ LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级)按用户意愿排期。没有新需求时不要自行开新应用。
+5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级、组件级错误边界 + `npm run verify`)按用户意愿排期。没有新需求时不要自行开新应用。

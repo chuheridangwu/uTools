@@ -5,11 +5,12 @@
  *  - kind=tool → 站内工具视图(import.meta.glob 与 router 同源)
  *  - kind=app  → 统一应用目录(CATALOG_MAP)注册的组件
  */
-import { computed, defineAsyncComponent, ref, watch, type Component } from 'vue'
-import { Close } from '@element-plus/icons-vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch, type Component } from 'vue'
+import { Close, FullScreen, ScaleToOriginal } from '@element-plus/icons-vue'
 import { useDesktopStore } from '@/stores/desktop'
 import { CATALOG_MAP } from '@/config/appCatalog'
 import { TOOL_MAP } from '@/config/tools'
+import { storage } from '@/utils/common'
 
 const props = defineProps<{ visible: boolean; appKey: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -44,9 +45,37 @@ const resolved = computed<Component | null>(() => {
 
 /* 切换 key 时短暂显示加载态 */
 const loading = ref(false)
-watch(() => [props.visible, props.appKey] as const, async ([v]) => {
+
+/**
+ * 最大化状态按应用记忆(仅本机):
+ * 双击标题栏 / 点击绿灯或右上角按钮切换,下次打开同一应用恢复上次状态。
+ */
+const maxMap = storage.get<Record<string, boolean>>('win-max', {})
+const maximized = ref(false)
+
+function toggleMax() {
+  if (!props.appKey) return
+  const next = !maximized.value
+  maximized.value = next
+  if (next) maxMap[props.appKey] = true
+  else delete maxMap[props.appKey]
+  storage.set('win-max', { ...maxMap })
+}
+
+function onBarDblClick(e: MouseEvent) {
+  if ((e.target as HTMLElement).closest('button, .win-dot')) return
+  toggleMax()
+}
+
+const winBody = ref<HTMLElement>()
+
+watch(() => [props.visible, props.appKey] as const, async ([v, key]) => {
   if (!v) return
+  maximized.value = !!maxMap[key]
   loading.value = true
+  // 切换应用时把内容滚动位置归零,避免停在上一页的底部
+  await nextTick()
+  if (winBody.value) winBody.value.scrollTop = 0
   await new Promise((r) => setTimeout(r, 120))
   loading.value = false
 }, { immediate: true })
@@ -55,18 +84,34 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
 <template>
   <teleport to="body">
     <transition name="win">
-      <div v-if="visible" class="win-overlay" @click.self="emit('close')">
-        <div class="win glass-win">
-          <div class="win-bar">
-            <span class="win-dot red" @click="emit('close')" />
-            <span class="win-dot yellow" />
-            <span class="win-dot green" />
+      <div v-if="visible" class="win-overlay" :class="{ max: maximized }" @click.self="emit('close')">
+        <div class="win glass-win" :class="{ max: maximized }">
+          <div class="win-bar" @dblclick="onBarDblClick">
+            <span class="win-dot red" title="关闭" @click="emit('close')" />
+            <span class="win-dot yellow" aria-hidden="true" />
+            <span
+              class="win-dot green"
+              :title="maximized ? '还原窗口' : '最大化窗口'"
+              @click="toggleMax"
+            />
             <span class="win-title">{{ title }}</span>
-            <el-button text circle size="small" @click="emit('close')">
+            <el-button
+              text
+              circle
+              size="small"
+              :title="maximized ? '还原窗口' : '最大化窗口'"
+              @click="toggleMax"
+            >
+              <el-icon>
+                <ScaleToOriginal v-if="maximized" />
+                <FullScreen v-else />
+              </el-icon>
+            </el-button>
+            <el-button text circle size="small" title="关闭" @click="emit('close')">
               <el-icon><Close /></el-icon>
             </el-button>
           </div>
-          <div class="win-body">
+          <div ref="winBody" class="win-body">
             <div v-if="loading" class="win-loading">加载中…</div>
             <component :is="resolved" v-else-if="resolved" />
             <div v-else class="win-loading">应用不存在</div>
@@ -89,6 +134,7 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
   justify-content: center;
   padding: 4vh 4vw;
 }
+.win-overlay.max { padding: 0; }
 .win {
   width: 100%;
   max-width: 1100px;
@@ -101,9 +147,16 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
   background: var(--el-bg-color);
   box-shadow: 0 24px 80px rgb(0 0 0 / 40%);
 }
+/* 最大化:铺满视口,去掉圆角与边距 */
+.win.max {
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+}
 .glass-win {
   border: 1px solid var(--card-border);
 }
+.win.max.glass-win { border: none; }
 .win-bar {
   height: 42px;
   flex: none;
@@ -113,16 +166,16 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
   padding: 0 14px;
   border-bottom: 1px solid var(--card-border);
   background: var(--el-bg-color);
+  user-select: none;
 }
 .win-dot {
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  cursor: pointer;
 }
-.win-dot.red { background: #ff5f57; }
+.win-dot.red { background: #ff5f57; cursor: pointer; }
 .win-dot.yellow { background: #febc2e; }
-.win-dot.green { background: #28c840; }
+.win-dot.green { background: #28c840; cursor: pointer; }
 .win-title {
   margin-left: 8px;
   font-size: 13px;
@@ -137,6 +190,7 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
   overflow: auto;
   padding: 16px 18px;
   min-height: 0;
+  overscroll-behavior: contain;
 }
 .win-loading {
   display: grid;
@@ -144,6 +198,20 @@ watch(() => [props.visible, props.appKey] as const, async ([v]) => {
   height: 100%;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+
+/* 窄屏:窗口直接全屏,省掉遮罩留白,内容区缩小内边距 */
+@media (max-width: 640px) {
+  .win-overlay { padding: 0; }
+  .win {
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+  }
+  .win.glass-win { border: none; }
+  .win-bar { gap: 6px; padding: 0 10px; }
+  .win-body { padding: 12px; }
+  .win-dot.yellow { display: none; }
 }
 
 .win-enter-active,

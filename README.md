@@ -22,7 +22,7 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 
 ### 桌面形态
 
-- **桌面(默认首页)**:壁纸(11 组内置:6 组渐变 + 5 张内联 SVG,也可上传自定义)、顶部系统栏、时钟、中央拼音搜索(↑↓ 选择 / Enter 打开 / Esc 清空,保留最近 6 条搜索)、圆角图标网格、底部 Dock、右键菜单、双击空白隐藏图标;图标大小 / 风格 / 玻璃质感 / 标签等偏好可调。默认桌面放 15 个应用,其余从商店「添加」。
+- **桌面(默认首页)**:壁纸(11 组内置:6 组渐变 + 5 张内联 SVG,也可上传自定义)、顶部系统栏、时钟、中央拼音搜索(↑↓ 选择 / Enter 打开 / Esc 清空,保留最近 6 条搜索)、圆角图标网格、底部 Dock、右键菜单、双击空白隐藏图标;图标大小 / 风格 / 玻璃质感 / 标签等偏好可调。应用窗口支持双击标题栏 / 绿灯 / 右上角按钮最大化,按应用记住状态并复位内容滚动。默认桌面放 15 个应用,其余从商店「添加」。
 - **应用商店**(`/?p=store`):全部应用按 8 个分类浏览,分「最新上架 / 最受欢迎 / 全部应用」三个分区;支持拼音全拼、首字母与别名搜索,结果按「最近打开 / 最匹配 / 相关结果」分组;网格 / 列表视图切换(持久化)。
 - **设置**(`/?p=settings`):壁纸、首页形态、图标风格与大小、外观与交互、Dock、隐藏应用管理(可恢复)、云同步账户、JSON 备份导出 / 导入、本地数据用量、重置布局。
 - **添加 App**(`/?p=add-app`):手动添加任意网站(自定义图标 / 地址)。页面里提供一段书签小工具代码,在任意网页点一下即带着网址跳回本站添加(`/?add=<网址>&name=<标题>`)。
@@ -101,7 +101,8 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 - **本地存储**:`src/utils/common.ts` 的 `storage` 封装统一加 `utools_` 前缀,并在写入后派发 `utools:ls-mutated` 事件供云同步引擎监听。
 - **Element Plus 按需引入**:`unplugin-vue-components` + `unplugin-element-plus`,模板里的 `<el-*>` 与 `ElMessage` 自动按组件引入样式。
 - **分包**:首屏只加载 `vendor-core`(vue / vue-router / pinia / pinyin-pro)与入口 chunk(合计约 0.94MB,gzip 约 0.35MB);`marked` / `highlight.js`(`vendor-markdown`)、`heic2any`、pdf.js、`mqtt` 等重库都跟随各自的懒加载页面。`vite.config.ts` 里的 `onlyExplicitManualChunks: true` 必须保留,否则 1MB 的 `vendor-markdown` 会被拖回首屏。highlight.js 已改为 `src/utils/highlight.ts` 按需注册常用语言,`vendor-markdown` 从 1.03MB 降到约 197KB。
-- **PWA / 离线**:`public/manifest.webmanifest` + 手写 `public/sw.js`,仅生产环境注册。导航请求网络优先、失败回退缓存的 `index.html`;`/assets/` 下带 hash 的资源缓存优先。发版后旧标签页引用已删除的 chunk 时,`router.onError` 会自动刷新一次(`sessionStorage` 防循环)。
+- **PWA / 离线**:`public/manifest.webmanifest` + 手写 `public/sw.js`,仅生产环境注册(`src/utils/pwa.ts`)。导航请求网络优先、失败回退缓存的 `index.html`;`/assets/` 下带 hash 的资源缓存优先。新版本 Service Worker 默认等待,页面右下角提示「发现新版本 / 立即刷新」,确认后才跳过等待并自动刷新;发版后旧标签页引用已删除的 chunk 时,`router.onError` 还会兜底刷新一次(`sessionStorage` 防循环)。
+- **窄屏适配**:桌面首页(≤720px 收成图标网格、顶部按钮只留图标、Dock 可横向滑动)、应用窗口(≤640px 直接全屏)、商店 / 添加 / 设置内页(搜索框换行、卡片单列)、经典模式侧边栏(≤768px 变抽屉,顶栏菜单按钮开合、切路由自动收起)。
 - **搜索**:`searchCatalogRanked` 按「名称精确 > 前缀 > 包含 > 拼音/别名 > 简介」评分排序;桌面搜索支持 ↑↓ 选择、Enter 打开、Esc 清空,并记录最近 6 条搜索历史(仅本机)。
 - **文件摘要**:哈希生成器支持任意文件,按 4MB 分块计算 MD5 / SHA-1 / SHA-256 / SHA-512,不整文件进内存、不上传。
 - **PDF**:`pdfjs-dist` 负责解析与渲染(worker 入口 `src/pdfWorker.ts` 先装 `utils/pdfPolyfills.ts` 的垫片以兼容 Safari 18.x),`pdf-lib` 负责 PDF 工具箱的文档重写。

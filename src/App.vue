@@ -4,16 +4,17 @@
  * 结构:左侧边栏(可收起) + 顶部栏 + 主内容区 + 底部状态栏
  * 命令面板(Ctrl/⌘ + K)在此统一挂载。
  */
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Menu, Moon, Sunny, Search, HomeFilled, Monitor, ArrowLeft } from '@element-plus/icons-vue'
+import { Menu, Moon, Sunny, Search, HomeFilled, Monitor, ArrowLeft, Close } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useAppStore } from '@/stores/app'
 import { useDesktopStore } from '@/stores/desktop'
 import { useSyncStore } from '@/stores/sync'
 import { TOOL_MAP, TOOLS } from '@/config/tools'
 import { STORAGE_ERROR_EVENT } from '@/utils/common'
+import { pwaUpdateAvailable, applyPwaUpdate } from '@/utils/pwa'
 import DesktopHome from '@/components/desktop/DesktopHome.vue'
 
 /** 工具总数(供状态栏展示) */
@@ -46,6 +47,31 @@ function goBack() {
 /** 侧边栏收起状态(纯 UI,不持久化) */
 const collapsed = ref(false)
 
+/**
+ * 窄屏(≤768px)时侧边栏改为抽屉:
+ * 顶部菜单按钮打开,点击遮罩 / 切换路由后自动关闭。
+ */
+const MOBILE_BREAKPOINT = 768
+const isMobile = ref(window.innerWidth <= MOBILE_BREAKPOINT)
+const mobileSidebar = ref(false)
+function onResize() {
+  isMobile.value = window.innerWidth <= MOBILE_BREAKPOINT
+  if (!isMobile.value) mobileSidebar.value = false
+}
+function toggleSidebar() {
+  if (isMobile.value) {
+    mobileSidebar.value = !mobileSidebar.value
+    // 抽屉里必须展示完整导航,不受桌面端「收起」状态影响
+    if (mobileSidebar.value) collapsed.value = false
+    return
+  }
+  collapsed.value = !collapsed.value
+}
+watch(() => route.fullPath, () => { mobileSidebar.value = false })
+
+/** PWA 新版本提示:本次会话选择「稍后」后不再打扰 */
+const pwaDismissed = ref(false)
+
 /** 命令面板显隐 */
 const paletteVisible = ref(false)
 
@@ -70,6 +96,7 @@ function onStorageError() {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('resize', onResize)
   window.addEventListener(STORAGE_ERROR_EVENT, onStorageError)
   // 首次进入时与用户偏好同步 <html>.dark 类名(Element Plus 暗色变量依赖)
   document.documentElement.classList.toggle('dark', appStore.dark)
@@ -78,6 +105,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', onResize)
   window.removeEventListener(STORAGE_ERROR_EVENT, onStorageError)
 })
 </script>
@@ -98,14 +126,16 @@ onBeforeUnmount(() => {
 
     <!-- 经典模式:侧边栏 + 卡片 -->
     <el-container v-else class="app-shell">
+    <!-- 窄屏抽屉遮罩 -->
+    <div v-if="isMobile && mobileSidebar" class="sidebar-backdrop" @click="mobileSidebar = false" />
     <!-- 左侧导航 -->
-    <Sidebar :collapsed="collapsed" />
+    <Sidebar :collapsed="collapsed" :class="{ 'mobile-open': mobileSidebar }" />
 
     <el-container direction="vertical" class="app-main-wrap">
       <!-- 顶部栏 -->
       <header class="app-header">
         <el-tooltip content="切换侧边栏 (F10)" placement="bottom">
-          <el-button text circle @click="collapsed = !collapsed">
+          <el-button text circle @click="toggleSidebar">
             <el-icon :size="17"><Menu /></el-icon>
           </el-button>
         </el-tooltip>
@@ -168,6 +198,21 @@ onBeforeUnmount(() => {
     <!-- 命令面板 -->
     <CommandPalette v-model="paletteVisible" />
   </el-container>
+
+    <!-- PWA 新版本提示:只在生产环境且检测到 waiting SW 时出现 -->
+    <transition name="pwa">
+      <div v-if="pwaUpdateAvailable && !pwaDismissed" class="pwa-update" role="status">
+        <span class="pwa-dot" />
+        <div class="pwa-text">
+          <strong>发现新版本</strong>
+          <span>刷新后即可使用最新功能</span>
+        </div>
+        <button class="pwa-btn" type="button" @click="applyPwaUpdate">立即刷新</button>
+        <button class="pwa-close" type="button" title="稍后再说" @click="pwaDismissed = true">
+          <el-icon :size="14"><Close /></el-icon>
+        </button>
+      </div>
+    </transition>
   </el-config-provider>
 </template>
 
@@ -285,5 +330,110 @@ html.dark .dt-page {
   background: var(--el-bg-color);
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+/* PWA 更新提示:右下角浮动,不遮挡 Dock / 内容;窄屏时贴底通栏 */
+.pwa-update {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 4000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  padding: 11px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--el-bg-color);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 20%);
+  font-size: 12px;
+  color: var(--el-text-color-primary);
+}
+.pwa-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 4px rgb(34 197 94 / 18%);
+}
+.pwa-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.pwa-text strong { font-size: 13px; }
+.pwa-text span { color: var(--el-text-color-secondary); font-size: 11px; }
+.pwa-btn {
+  flex: none;
+  margin-left: 4px;
+  padding: 7px 13px;
+  border: none;
+  border-radius: 9px;
+  background: var(--brand, #6366f1);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pwa-btn:hover { filter: brightness(1.08); }
+.pwa-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+}
+.pwa-close:hover { background: var(--el-fill-color-light); color: var(--el-text-color-primary); }
+.pwa-enter-active, .pwa-leave-active { transition: opacity 0.2s, transform 0.2s; }
+.pwa-enter-from, .pwa-leave-to { opacity: 0; transform: translateY(10px); }
+
+/* 经典模式窄屏:侧边栏变抽屉,菜单按钮负责开合 */
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 119;
+  background: rgb(0 0 0 / 42%);
+  backdrop-filter: blur(2px);
+}
+@media (max-width: 768px) {
+  .search-fake { display: none; }
+  .app-header { gap: 6px; padding: 0 10px; }
+  .app-footer { padding: 0 10px; }
+  .app-footer span:last-child { display: none; }
+  .app-shell :deep(.sidebar) {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 120;
+    width: min(264px, 84vw);
+    height: auto;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    box-shadow: 0 0 40px rgb(0 0 0 / 28%);
+  }
+  .app-shell :deep(.sidebar.collapsed) { width: min(264px, 84vw); }
+  .app-shell :deep(.sidebar.mobile-open) { transform: none; }
+  /* 浮动返回按钮会压住工具页标题,窄屏时给它留出高度 */
+  .dt-page { padding-top: 52px; }
+  .pwa-update {
+    left: 12px;
+    right: 12px;
+    bottom: 76px; /* 让开桌面模式底部的 Dock */
+    justify-content: center;
+  }
+}
+@media (max-width: 520px) {
+  .crumb { display: none; }
+  .pwa-text span { display: none; }
 }
 </style>

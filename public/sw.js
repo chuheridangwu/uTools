@@ -7,7 +7,8 @@
  *  - 其他同源请求:不拦截(避免误缓存 API / 用户数据)
  * 更新:构建时由 vite.config.ts 把 __BUILD_ID__ 替换为本次构建 id,
  *      新 SW 安装后默认等待,所有旧标签页关闭后由 activate 清理旧缓存;
- *      不做 skipWaiting,避免旧页面引用已被删除的旧 hash chunk。
+ *      不会无条件 skipWaiting(避免旧页面引用已被删除的旧 hash chunk),
+ *      仅当用户点击页面提示的「立即刷新」后,才通过 postMessage 跳过等待。
  */
 const VERSION = 'utools-__BUILD_ID__'
 const SHELL_CACHE = `${VERSION}-shell`
@@ -45,6 +46,12 @@ self.addEventListener('activate', (event) => {
       )
       .then(() => self.clients.claim()),
   )
+})
+
+self.addEventListener('message', (event) => {
+  // 页面提示「发现新版本」后,用户点击立即刷新会发来该消息:
+  // 激活新 SW → 页面 controllerchange → reload。只在用户确认后执行,避免旧页面引用旧 chunk。
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting()
 })
 
 self.addEventListener('fetch', (event) => {

@@ -853,8 +853,11 @@ function onTileDblClick(item: DesktopItem) {
   min-height: 62px;
   max-width: 88vw;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   box-shadow: var(--shadow);
 }
+.dock::-webkit-scrollbar { display: none; }
 .dock-item { position: relative; cursor: pointer; transition: transform 0.16s; }
 .dock-item:hover { transform: translateY(-6px) scale(1.06); }
 .dock-item :deep(.app-icon) { box-shadow: 0 5px 14px rgb(15 23 42 / 25%), inset 0 1px 0 rgb(255 255 255 / 25%); }
@@ -912,4 +915,41 @@ html.dark .ctx {
 }
 .ctx button:hover { background: var(--ctx-hover); }
 .ctx button.danger { color: #f87171; }
+
+/* ---------- 窄屏 / 触屏退化 ---------- */
+@media (max-width: 720px) {
+  .topbar { padding: 10px 12px; }
+  .top-btn { padding: 8px; }
+  .top-btn span { display: none; }
+  .brand-name { font-size: 15px; }
+  .clock { top: 56px; left: 14px; }
+  .clock-time { font-size: 26px; }
+  .clock-date { display: none; }
+  .search-wrap { margin-top: 6vh; padding: 0 14px; }
+  .hits { top: 56px; left: 14px; right: 14px; max-height: min(52vh, 380px); }
+  .kbd { display: none; }
+  .icon-grid {
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 12px 4px;
+    margin-top: 4vh;
+    padding: 0 12px 150px;
+  }
+}
+@media (max-width: 480px) {
+  .search { height: 46px; padding: 0 14px; border-radius: 23px; }
+  .search-input { font-size: 13px; }
+  .hits { top: 52px; }
+  .tile-name { font-size: 11px; max-width: 78px; }
+  .dock-wrap { bottom: 10px; }
+  .dock { gap: 6px; padding: 7px 10px; min-height: 56px; max-width: 94vw; }
+  .dock-empty { font-size: 11px; padding: 0 4px; }
+  .history-clear { margin-left: 0; }
+}
+
+/* 触屏没有 hover:去掉位移与悬浮提示,避免点完残留高亮 */
+@media (hover: none) {
+  .icon-tile:hover { transform: none; }
+  .dock-item:hover { transform: none; }
+  .dock-tip { display: none; }
+}
 </style>

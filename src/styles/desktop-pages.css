@@ -227,3 +227,32 @@ html.dark .zt-page {
   font-size: 12px;
   box-shadow: none;
 }
+
+/* ---------- 窄屏:商店 / 添加 / 设置共用内页 ---------- */
+@media (max-width: 720px) {
+  .zt-head {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 14px 10px;
+  }
+  .zt-head > div:nth-child(2) { flex: 1; min-width: 0; }
+  .zt-h1 { font-size: 19px; }
+  .zt-head .zt-sub { font-size: 11px; }
+  .zt-head-spacer { display: none; }
+  .zt-search {
+    order: 10;
+    width: 100%;
+    min-width: 0;
+  }
+  .zt-page-inner { padding: 0 12px 60px; }
+  .zt-card { padding: 14px; border-radius: 14px; }
+  .zt-grid { grid-template-columns: 1fr; }
+  .zt-wall-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+  .zt-row-between { flex-wrap: wrap; }
+  .zt-tabs, .zt-chips { gap: 5px; }
+}
+@media (max-width: 420px) {
+  .zt-tab { padding: 7px 12px; font-size: 12px; }
+  .zt-chip { padding: 4px 10px; }
+  .zt-wall-grid { grid-template-columns: repeat(2, 1fr); }
+}

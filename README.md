@@ -98,7 +98,7 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 
 - **统一目录**:`src/config/appCatalog.ts` 把 `tools.ts`(有路由的「工具」,`kind = tool`)与 `desktopApps.ts`(桌面「应用」,`kind = app`)合并成 `CATALOG`。商店、桌面、搜索只认这一份,不要另建目录。同文件里的 `RELEASE_BATCHES` 决定「最新上架」排序,`HOT_LIST` 决定「最受欢迎」,`LOGIN_REQUIRED` 是商店卡片「需联网」徽标的名单,`EXCLUDED_KEYS` 是明确不做、不进目录的应用。
 - **目录是静态的,状态只存「用户选了哪些 key」**:桌面状态在 Pinia store `src/stores/desktop.ts`,单键 `utools_desktop-state`(带版本号与 v1 迁移),应用分「已添加 / 已隐藏(可恢复)/ 未添加(仅商店可见)」三态。新增应用后老用户刷新即可在商店看到。
-- **路由**:`src/router/index.ts` 由 `tools.ts` 自动生成,视图用 `import.meta.glob` 懒加载;整页打开且没有路由的桌面应用挂在 `/app/<key>`;商店 / 设置 / 添加 App 是整页面板,用 `?p=` query 切换。
+- **路由**:`vue-router 5`(v5 把 `unplugin-vue-router` 并入核心,本站仍用集中式路由表,不启用文件路由)。`src/router/index.ts` 由 `tools.ts` 自动生成,视图用 `import.meta.glob` 懒加载;整页打开且没有路由的桌面应用挂在 `/app/<key>`;商店 / 设置 / 添加 App 是整页面板,用 `?p=` query 切换。
 - **本地存储**:`src/utils/common.ts` 的 `storage` 封装统一加 `utools_` 前缀,并在写入后派发 `utools:ls-mutated` 事件供云同步引擎监听。
 - **Element Plus 按需引入**:`unplugin-vue-components` + `unplugin-element-plus`,模板里的 `<el-*>` 与 `ElMessage` 自动按组件引入样式。
 - **分包**:首屏只加载 `vendor-core`(vue / vue-router / pinia / pinyin-pro)与入口 chunk(合计约 0.94MB,gzip 约 0.35MB);`marked` / `highlight.js`(`vendor-markdown`)、`heic2any`、pdf.js、`mqtt` 等重库都跟随各自的懒加载页面。`vite.config.ts` 里的 `onlyExplicitManualChunks: true` 必须保留,否则 1MB 的 `vendor-markdown` 会被拖回首屏。highlight.js 已改为 `src/utils/highlight.ts` 按需注册常用语言,`vendor-markdown` 从 1.03MB 降到约 197KB。
@@ -107,6 +107,7 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 - **错误边界**:`src/components/AppErrorBoundary.vue` 用 `onErrorCaptured` 兜住路由视图与浮层应用的渲染 / 生命周期 / 事件异常,显示「重试」(浮层里另有「关闭窗口」),避免单个应用崩溃导致整页白屏;`main.ts` 的全局 `errorHandler` 只负责边界之外的兜底日志。
 - **搜索**:`searchCatalogRanked` 按「名称精确 > 前缀 > 包含 > 拼音/别名 > 简介」评分排序;桌面搜索支持 ↑↓ 选择、Enter 打开、Esc 清空,并记录最近 6 条搜索历史(仅本机)。
 - **文件摘要**:哈希生成器支持任意文件,按 4MB 分块计算 MD5 / SHA-1 / SHA-256 / SHA-512,不整文件进内存、不上传。
+- **上传进度**:需要真正把文件发到服务器的功能走 `src/utils/upload.ts` 的 `sendWithProgress()`(XHR `upload.onprogress`),支持进度回调与 `AbortSignal` 取消;API 测试器的 multipart 文件上传会在地址栏下方显示「已发送 / 总大小 + 百分比」,JSON / 文本请求仍用 fetch。
 - **PDF**:`pdfjs-dist` 负责解析与渲染(worker 入口 `src/pdfWorker.ts` 先装 `utils/pdfPolyfills.ts` 的垫片以兼容 Safari 18.x),`pdf-lib` 负责 PDF 工具箱的文档重写。
 
 ## 目录结构

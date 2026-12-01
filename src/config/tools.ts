@@ -91,7 +91,7 @@ export const TOOLS: ToolMeta[] = [
     key: 'api-tester', path: '/api-tester', name: 'API 测试器', icon: 'Connection',
     category: 'dev', accent: '#3b82f6',
     short: '轻量 HTTP 调试台(Time/Status)', keywords: ['http', '接口', 'api', 'postman', '测试'],
-    desc: '浏览器内直接发送 GET/POST 等请求,自定义请求头与 Body,查看状态码、耗时与响应体。',
+    desc: '浏览器内直接发送 GET/POST 等请求,自定义请求头与 Body,查看状态码、耗时与响应体;multipart 文件上传显示实时进度。',
   },
 
   // ────────────────────────── 文本工具 ──────────────────────────

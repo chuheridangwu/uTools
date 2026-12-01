@@ -322,7 +322,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
   - `desktop-state` 不启用本地优先(保持新设备云端优先),避免默认布局覆盖云端;空数组 / 空对象视为「无内容」,同样让云端数据落下。
   - 验证方式:esbuild 打包 `stores/sync.ts` + 假 localStorage / 假 Supabase,覆盖 7 个场景(本地补推、空本地采用云端、云端无行、未登录改动、云端更新、本地较新、desktop-state 云端优先)全部通过。**仍未用真实 Supabase 账号做过端到端登录验证**,下次有账号时补一次。
 - **Excel 解析已从 SheetJS `xlsx@0.18.5` 换成 `exceljs@4.4.0`**(2026-12-01):消除「原型污染 / ReDoS、npm 无修复」的 high 告警;`.xlsx / .xlsm` 正常,旧版 `.xls` 不再支持并提示另存。代价是 OfficeViewer 懒加载 chunk 529KB → 1134KB(gzip 172KB → 329KB),只在打开该页时加载。`zip.ts` 只处理 xlsx 内部的 ZIP 媒体,不依赖解析库。
-- 依赖大版本升级:pinia 2.3.1 → **4.1.0 已完成**(2026-12-01,`createPinia` / `defineStore` API 无需改动,桌面 / 商店 / 窗口 / 主题持久化回归通过);**vue-router 5 / TypeScript 7 仍未做**(有破坏性变更,分别需要全站路由回归与 `vue-tsc` 兼容性实测)。
+- 依赖大版本升级:pinia 2.3.1 → **4.1.0 已完成**(2026-12-01);**vue-router 4.6.5 → 5.6.0 已完成**(2026-12-01,v5 只是把 `unplugin-vue-router` 并入核心,运行时无破坏性变更,peer 要求的 vue ≥3.5.34 / vite ≥7.3.0 / pinia ≥4.0.2 都已满足);**TypeScript 7 仍未做**(原生 Go 编译器,`typescript@7` 只暴露 `./unstable/*` API,`vue-tsc@3.3` 依赖的经典 JS API 尚不兼容,升级后 `type-check` 很可能直接不可用,需等 vue-tsc 官方适配)。
 - 全仓库另有 7 处模板 `placeholder` 含 `://`(`AddAppPage.vue` ×2、`QrcodeTool.vue`、`ApiTester.vue` ×2、`UrlParser.vue`、`WebSocketTest.vue`),当前不报错;若再出现 `fd313bd` 那类 TS2339,改成 `:placeholder="常量"` 即可。
 - 目录里的**两组同名应用已改名**(2026-12-01,用户确认):`text-counter`「文本统计」→ **字数统计**(路由工具,文本工具);`text-stats`「文本统计」→ **文本分析**(桌面应用,效率工具);`color-tool`「颜色工具」→ **颜色取色与对比度**(路由工具,图片工具);`color-toolkit`「颜色工具」→ **配色助手**(桌面应用,设计资源)。只改显示名与页面标题,key / 路由 / 桌面图标不动。
 
@@ -701,12 +701,19 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **pinia 2.3.1 → 4.1.0**:`createPinia` / `defineStore` 用法无需改动;`type-check` 0 错误,桌面首页、商店搜索、浮层窗口、明暗主题持久化回归正常。
 - **验证**:用 ExcelJS 生成 7 行 × 5 列测试表(中文、逗号 / 引号、日期、`C2*10` 公式及缓存结果 30/50、A5:B5 合并、多行文本、富文本、浮动图片、双工作表),CDP 上传后表格 / 合并 / 日期 / 公式缓存值 / 工作表切换 / 图片画廊(1×1 已加载)全部正确;CSV 为 BOM + 标准转义且合并标题不重复,JSON 5 行且合并格为空;`.xls` 提示正确;搜索「文本」出现「文本分析」、搜索「配色」出现「配色助手」、搜索「颜色」出现「颜色取色与对比度」;主题切换后刷新仍保持;全程 0 console error。
 
+### 2026-12-01 · vue-router 5 升级 + 文件上传进度(用户拍板)
+
+- **vue-router 4.6.5 → 5.6.0**:v5.0 是官方自称的「boring release」,核心变化是把 `unplugin-vue-router` 合并进主包(新增的 `unplugin` / `chokidar` / `tinyglobby` 等只用于构建期),运行时无破坏性变更,唯一例外是 iife 构建不再带 `@vue/devtools-api`(本站用 ESM 打包,无影响)。peer 要求 `vue ≥3.5.34` / `vite ≥7.3.0` / `pinia ≥4.0.2`,仓库当前 3.5.46 / 7.3.8 / 4.1.0 全部满足。路由表仍由 `tools.ts` 自动生成,不启用文件路由;`createWebHistory`、`scrollBehavior`、`afterEach` 动态标题、`?p=` query 面板、`/app/<key>` 全部原样工作。
+- **路由回归**:`type-check` 0 错误、`npm run verify` 5 项通过;浏览器实测桌面首页 15 个图标、`/json-viewer` 标题、`.dt-back` 回首页、`history.back()` 回工具页、`/app/svg-editor`、`/?p=store` 应用商店、`/timestamp` 深链接、经典模式侧栏 34 个导航项 + logo 回首页 + 浏览器返回、切回桌面模式,全程 0 console error。
+- **上传进度**:新增 `src/utils/upload.ts` 的 `sendWithProgress()`(XHR `upload.onprogress`,返回结构对齐 fetch:status / headers / body / timeMs,支持 `AbortSignal`)。API 测试器的 multipart 文件上传改走它,URL 行下方显示「已发送 / 总大小 + 百分比」进度条,发送完提示「文件已发送,等待响应…」,取消按钮走 `xhr.abort()`;JSON / 文本等非文件请求仍用 fetch,不显示进度条。multipart 的 `Content-Type: boundary` 由浏览器生成,不要手动设置。
+- **验证**:CDP 把上传限速到 1MB/s,上传 6MB 文件采样到 2%→99% 的平滑进度(41 个采样点),服务端实收 6,291,658 字节(6MB + multipart 开销),响应 200 OK;中途取消显示「请求已取消」;GET 小请求正常且无进度条;0 console error。
+
 ---
 
 ## 9. 下次接手推荐动作
 
 1. 核基线:`npm run type-check`、`npm run build`,`git status -sb` 应为空,`git rev-parse HEAD origin/main` 应相等。
-2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② vue-router 5 / TypeScript 7 大版本升级(2026-12-01 已完成 `xlsx → exceljs`、同名应用改名、pinia 4)。TURN 中继已于更早明确「保持现状」,不再讨论。
+2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② TypeScript 7 升级(2026-12-01 已完成 `xlsx → exceljs`、同名应用改名、pinia 4、vue-router 5;TS 7 需等 `vue-tsc` 支持原生 API)。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 大版本升级剩余 vue-router 5 / TypeScript 7(用户已同意升级方向,但需单独排期并做全站回归)。没有新需求时不要自行开新应用。
+5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 大版本升级仅剩 TypeScript 7(等 `vue-tsc` 支持 TS 7 原生 API 后再排期)。没有新需求时不要自行开新应用。

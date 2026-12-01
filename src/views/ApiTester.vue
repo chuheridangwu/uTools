@@ -14,7 +14,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete as DeleteIcon } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
-import { downloadText } from '@/utils/common'
+import { downloadText, formatSize } from '@/utils/common'
+import { sendWithProgress, type UploadProgress } from '@/utils/upload'
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD'
 type BodyKind = 'none' | 'json' | 'text' | 'urlencoded' | 'form'
@@ -249,6 +250,8 @@ function pickColor(s: number): 'info' | 'success' | 'warning' | 'primary' | 'dan
 }
 
 let abort: AbortController | null = null
+/** multipart 上传进度;仅在选择文件后的请求期间显示 */
+const uploadProgress = ref<UploadProgress | null>(null)
 
 async function send() {
   if (!/^https?:\/\//.test(url.value)) {
@@ -258,15 +261,47 @@ async function send() {
   loading.value = true
   abort = new AbortController()
   const t0 = performance.now()
+  const { headers, body } = buildRequest()
+  // fetch 拿不到上传进度,multipart 改走 XHR;没选文件就不必显示
+  const showProgress = body instanceof FormData && formFiles.value.length > 0
+  uploadProgress.value = showProgress ? { loaded: 0, total: 0, percent: 0 } : null
   try {
-    const { headers, body } = buildRequest()
-    const r = await fetch(url.value, { method: method.value, headers, body, signal: abort.signal })
-    const text = await r.text()
+    let status: number
+    let statusText: string
+    let timeMs: number
+    let respHeaders: Record<string, string>
+    let text: string
+
+    if (body instanceof FormData) {
+      const r = await sendWithProgress({
+        url: url.value,
+        method: method.value,
+        headers,
+        body,
+        signal: abort.signal,
+        onProgress: (p) => {
+          uploadProgress.value = p
+        },
+      })
+      status = r.status
+      statusText = r.statusText
+      timeMs = r.timeMs
+      respHeaders = r.headers
+      text = r.body
+    } else {
+      const r = await fetch(url.value, { method: method.value, headers, body, signal: abort.signal })
+      status = r.status
+      statusText = r.statusText
+      timeMs = Math.round(performance.now() - t0)
+      respHeaders = Object.fromEntries(r.headers.entries())
+      text = await r.text()
+    }
+
     resp.value = {
-      status: r.status,
-      statusText: r.statusText,
-      timeMs: Math.round(performance.now() - t0),
-      headers: Object.fromEntries(r.headers.entries()),
+      status,
+      statusText,
+      timeMs,
+      headers: respHeaders,
       body: text,
       sizeKb: Math.round((text.length / 1024) * 100) / 100,
       sentHeaders: headers,
@@ -275,7 +310,7 @@ async function send() {
       id: Date.now(),
       method: method.value,
       url: url.value,
-      status: r.status,
+      status,
       timeMs: resp.value.timeMs,
       snapshot: {
         headersText: headersText.value,
@@ -290,9 +325,10 @@ async function send() {
     })
   } catch (e) {
     const err = e as Error
+    uploadProgress.value = null
     resp.value = {
       status: 0,
-      statusText: err.name === 'AbortError' ? '请求已取消' : err.message.includes('Failed to fetch') ? '网络错误(CORS 或网络不可达)' : `网络错误: ${err.message}`,
+      statusText: err.name === 'AbortError' ? '请求已取消' : /Failed to fetch|网络错误/.test(err.message) ? '网络错误(CORS 或网络不可达)' : `网络错误: ${err.message}`,
       timeMs: Math.round(performance.now() - t0),
       headers: {},
       body: '',
@@ -347,7 +383,7 @@ onBeforeUnmount(() => { abort?.abort() })
 <template>
   <ToolPage>
     <template #title>API 测试器</template>
-    <template #desc>浏览器内直接发送 HTTP 请求:Body 四种类型、Bearer/Basic 认证、请求历史、cURL 导入、JSON 高亮折叠。</template>
+    <template #desc>浏览器内直接发送 HTTP 请求:Body 四种类型、Bearer/Basic 认证、请求历史、cURL 导入、JSON 高亮折叠;上传文件时显示实时进度。</template>
 
     <el-card shadow="never">
       <template #header>
@@ -396,6 +432,24 @@ onBeforeUnmount(() => { abort?.abort() })
             <el-button v-else @click="cancel">取消</el-button>
           </template>
         </el-input>
+      </div>
+
+      <!-- 上传进度:XHR 的 upload.onprogress,只在上传文件期间显示 -->
+      <div v-if="uploadProgress && loading" class="mt8">
+        <div class="upload-head">
+          <span class="lab">上传进度</span>
+          <span class="muted small">
+            <template v-if="uploadProgress.percent >= 100">文件已发送,等待响应…</template>
+            <template v-else>
+              {{ formatSize(uploadProgress.loaded) }}<template v-if="uploadProgress.total"> / {{ formatSize(uploadProgress.total) }}</template>
+            </template>
+          </span>
+        </div>
+        <el-progress
+          :percentage="uploadProgress.percent"
+          :indeterminate="!uploadProgress.total"
+          :stroke-width="8"
+        />
       </div>
 
       <div class="mt8">
@@ -493,6 +547,8 @@ onBeforeUnmount(() => { abort?.abort() })
 .head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .chips { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .urlrow { display: flex; gap: 8px; }
+.upload-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.upload-head .lab { margin-bottom: 0; }
 .lab { display: block; font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 4px; }
 .hd { background: var(--el-fill-color-lighter); border-radius: 8px; padding: 8px 12px; font-size: 12px; max-height: 160px; overflow: auto; }
 .bd { background: var(--el-fill-color-lighter); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 0; }

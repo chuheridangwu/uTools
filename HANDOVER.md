@@ -26,6 +26,7 @@
 其他长期约定:
 - **不要**装 fswatch / watchexec / launchd 之类的自动提交机制(用户 2026-10-29 明确拒绝)。
 - **不要**自作主张接重型库、第三方服务或 ML 模型;这类项先问用户(第 6 节 B 类)。
+- **改依赖后若 Cloudflare 报 `npm ci ... lock file`**:用 npm 10 重新生成 lock(`npx -y npm@10.9.2 install --package-lock-only`),再 `npx -y npm@10.9.2 ci --dry-run` 验证;不要删 lock 或用 `npm install` 绕过。详见第 7 节第 29 条。
 - 「手机在线收听有声书」需求**已放弃**,不要重提。
 
 推送相关(本机网络常抖动):
@@ -369,6 +370,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 26. **长任务进度浮层必须在阻塞计算前让出一帧**:`task.begin()` 后若立刻进入同步 `for` 循环 / `canvas.toBlob()` / 大数组 `map`,Vue 的 DOM 更新还没渲染,进度条要等任务结束才出现。正确写法是 `begin()` → `await new Promise(r => requestAnimationFrame(r))` → 再计算。已在 `CsvViewer`、`ImageStitch` 导出里处理。
 27. **多文件 ZIP 打包一律用 `buildZipAsync()`**:同步 `buildZip()` 在大文件上会占满主线程,按钮 loading / 进度浮层都不会动(假死)。`buildZipAsync()` 逐条目让出并回报进度;只在确实不需要进度的小数据场景保留同步版。
 28. **`TaskProgress` 固定 `z-index: 2200`**:页面自建全屏遮罩时不要把 z-index 设得比它高,否则进度被盖住(如 `PdfToolkit` 的 `busy-mask` 用 2000)。同一页面同时用两种遮罩时,优先合并成一个。
+29. **`package-lock.json` 要按 Cloudflare 的 npm 10 生成**:本地 npm 11 生成的 lock 可能把 dev 版 `unplugin@2.3.11` 提升到顶层、prod 版 `3.7.0` 嵌套;Cloudflare 的 `npm ci`(npm 10)会报 `Missing: unplugin@3.7.0 from lock file`。修法:`npx -y npm@10.9.2 install --package-lock-only`,再 `npx -y npm@10.9.2 ci --dry-run` 验证。2026-12-01 因 vue-router 5 引入 `unplugin@3.7.0` 踩过一次。
 
 ---
 

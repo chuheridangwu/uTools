@@ -2,8 +2,9 @@
  * 云同步引擎(P1,离线优先)
  * - localStorage 是运行时唯一数据源;Supabase app_state 表只做云端备份/多端同步
  * - 应用写 localStorage 时派发自定义事件(见 utils/common.ts storage.set),本 store 监听后
- *   把 scope 入队,防抖 2s 推送;登录/启动时全量拉取
- * - 冲突:同 scope 按 updated_at 最后写入胜(LWW);删除走软删除墓碑,避免删了又被推回
+ *   把 scope 入队,防抖 2s 推送;未登录时也入队并持久化,登录后先补推本地再全量拉取
+ * - 冲突:本地优先(待推行 / 从未同步的本地用户数据会先补推),其余按 updated_at 最后写入胜(LWW);
+ *   删除走软删除墓碑,避免删了又被推回
  * - 离线:待推队列持久化在本机,联网/登录后自动补推
  */
 import { defineStore } from 'pinia'

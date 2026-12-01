@@ -114,7 +114,7 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 **文档与注册表对齐现状**(`47f9a8a`,2026-11-26):README 按实测重写;`RELEASE_BATCHES` 补登记 `office-viewer` / `pdf-toolkit` / `id-photo`(此前漏了 4.1 第 3 步,商店「最新上架」39 → 42 条,前三位变为 证件照制作 / PDF 工具箱 / Office 文档预览);`tools.ts` 同步翻译(双引擎)与图片批量处理(ZIP / 重命名)的描述、工具总数注释 27 → 31;`package.json` 的 `engines.node` 由 `>=18.0.0` 改为 Vite 7 实际要求的 `^20.19.0 || >=22.12.0`。
 - 实测:catalog 脚本(esbuild 打包 `appCatalog.ts` + stub `.vue`)核对 111 条无重复 key,`HOT_LIST` / `LOGIN_REQUIRED` / `RELEASE_BATCHES` 的 key 全部存在;`vite preview` + headless Chrome `--dump-dom` 渲染商店:分类计数与 README 一致、三个分区为 42 / 20 / 111、新描述已生效;`type-check` 0 错误、`build` 通过。
-- 同一轮核实出云同步 P1 的缺陷(未改,待拍板):见第 6 节 C。
+- 同一轮核实出云同步 P1 的缺陷,已于 2026-12-01 按「本地优先 + 补推」修复:见第 6 节 C。
 
 **现有工具补强**(`812171a`,2026-11-25;本条为 2026-11-26 据提交信息补记,未重新实测):API 测试器(Body 四类型 / 认证注入 / 请求历史 / cURL 导入)、翻译工具(LibreTranslate → MyMemory 双引擎 + 分段 + 历史)、图片批量处理(命名规则 + ZIP 打包)、Office 预览(导出 CSV / JSON)、PDF 工具箱(压缩 / 加密新标签页)。细节见第 8 节 2026-11-25。
 

@@ -89,7 +89,7 @@ function isLight(c: string): boolean {
   <div class="ct">
     <div class="head">
       <div>
-        <h3 class="title">颜色工具</h3>
+        <h3 class="title">配色助手</h3>
         <p class="sub">选择颜色并转换 HEX / RGB / HSL,支持屏幕取色</p>
       </div>
       <el-button size="small" :icon="Aim" @click="pick">屏幕取色</el-button>

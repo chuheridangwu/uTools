@@ -290,7 +290,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
   },
   {
     key: 'color-toolkit',
-    name: '颜色工具',
+    name: '配色助手',
     short: '取色与 HEX/RGB 互转',
     desc: '选择颜色并实时转换 HEX / RGB / HSL,支持屏幕取色(EyeDropper)与明暗搭配色,点击任意格式即可复制。',
     icon: 'BrushFilled',
@@ -320,7 +320,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
   },
   {
     key: 'text-stats',
-    name: '文本统计',
+    name: '文本分析',
     short: '字数词数与阅读时长',
     desc: '实时统计字符数(含/不含空格标点)、中文字数、英文词数、行数与段落数,估算阅读时长并列出高频词,适合写作校对。',
     icon: 'DataLine',

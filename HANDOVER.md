@@ -321,10 +321,10 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
   - `push()` 成功后才写 `markLocalTime`;推送失败保持「未同步」状态,待推队列不丢。
   - `desktop-state` 不启用本地优先(保持新设备云端优先),避免默认布局覆盖云端;空数组 / 空对象视为「无内容」,同样让云端数据落下。
   - 验证方式:esbuild 打包 `stores/sync.ts` + 假 localStorage / 假 Supabase,覆盖 7 个场景(本地补推、空本地采用云端、云端无行、未登录改动、云端更新、本地较新、desktop-state 云端优先)全部通过。**仍未用真实 Supabase 账号做过端到端登录验证**,下次有账号时补一次。
-- `xlsx`(SheetJS 0.18.5)的 high 告警官方无修复(2026-11-25 起是 `npm audit --omit=dev` 唯一剩余项);中期可评估换 `exceljs`,但要改 `OfficeViewer` 的读写逻辑并回归,**属重型库取舍,先问用户**。
-- 依赖大版本升级未做:pinia 4 / vue-router 5 / TypeScript 7 有破坏性变更(`82de697` 说明)。
+- **Excel 解析已从 SheetJS `xlsx@0.18.5` 换成 `exceljs@4.4.0`**(2026-12-01):消除「原型污染 / ReDoS、npm 无修复」的 high 告警;`.xlsx / .xlsm` 正常,旧版 `.xls` 不再支持并提示另存。代价是 OfficeViewer 懒加载 chunk 529KB → 1134KB(gzip 172KB → 329KB),只在打开该页时加载。`zip.ts` 只处理 xlsx 内部的 ZIP 媒体,不依赖解析库。
+- 依赖大版本升级:pinia 2.3.1 → **4.1.0 已完成**(2026-12-01,`createPinia` / `defineStore` API 无需改动,桌面 / 商店 / 窗口 / 主题持久化回归通过);**vue-router 5 / TypeScript 7 仍未做**(有破坏性变更,分别需要全站路由回归与 `vue-tsc` 兼容性实测)。
 - 全仓库另有 7 处模板 `placeholder` 含 `://`(`AddAppPage.vue` ×2、`QrcodeTool.vue`、`ApiTester.vue` ×2、`UrlParser.vue`、`WebSocketTest.vue`),当前不报错;若再出现 `fd313bd` 那类 TS2339,改成 `:placeholder="常量"` 即可。
-- 目录里有**两组同名应用**(2026-11-26 发现):「文本统计」= `text-counter`(路由工具,文本工具)+ `text-stats`(桌面应用,效率工具);「颜色工具」= `color-tool`(路由工具,图片工具)+ `color-toolkit`(桌面应用,设计资源)。商店与搜索会出现两张同名卡片,是否改名待用户决定。
+- 目录里的**两组同名应用已改名**(2026-12-01,用户确认):`text-counter`「文本统计」→ **字数统计**(路由工具,文本工具);`text-stats`「文本统计」→ **文本分析**(桌面应用,效率工具);`color-tool`「颜色工具」→ **颜色取色与对比度**(路由工具,图片工具);`color-toolkit`「颜色工具」→ **配色助手**(桌面应用,设计资源)。只改显示名与页面标题,key / 路由 / 桌面图标不动。
 
 ---
 
@@ -692,12 +692,21 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **产物自检**:新增 `scripts/verify-dist.mjs`(零依赖)与 `npm run verify` = `build` + 检查 `dist/index.html`(挂载点 / 资源引用 / 无 `/src/main.ts`)、`manifest.webmanifest`(字段 / 图标文件存在)、`sw.js`(版本戳已替换、含 `SKIP_WAITING`)、`assets`(js ≥ 10、css ≥ 1)、`icons`(≥ 2 个 png)。顺手修掉一个误判:sw.js 注释里仍会出现 `__BUILD_ID__` 字样,检查只认 `VERSION = 'utools-__BUILD_ID__'`。
 - **验证**:临时探针页(构建后已删除)在 dev 下渲染抛错 → 出现「「探针应用」加载出错」+ 原始错误信息 + 重试按钮;点重试后子树恢复;桌面首页 15 个图标、待办清单浮层(6 个可交互节点)、`/json-viewer` 整页均无错误边界误伤;`npm run verify` 5 项全过,无 console error(仅探针有意抛出的一条)。
 
+### 2026-12-01 · ExcelJS 替换 SheetJS / 同名应用改名 / pinia 4(用户拍板项)
+
+- **`xlsx@0.18.5` → `exceljs@4.4.0`**:`OfficeViewer.vue` 改为 `new ExcelJS.Workbook()` + `wb.xlsx.load(arrayBuffer)`(类型声明写的是 Node `Buffer`,用 `Parameters<…>` 显式转换,运行时 JSZip 接受 ArrayBuffer);自建取值器 `valueText()` 覆盖数字 / 布尔 / 日期(本地 `YYYY-MM-DD[ HH:mm]`)/ 富文本 / 超链接 / 公式缓存结果 / 错误值;合并单元格从 `sheet.model.merges` 解析(表格保留 rowspan/colspan,CSV / JSON 导出时被覆盖格输出空串,不再重复标题);CSV 按标准转义,JSON 首行表头 + 自动去重。DISPIMG 检测仍读公式对象,嵌入图片仍走 `readZip`。
+- **`.xls` 明确不支持**:新增 `xls` kind,选中 / 拖入时提示「97-2003 二进制格式,请另存为 .xlsx」;`.xlsx / .xlsm` 正常。`tools.ts` 的 short / desc / README 已知限制同步。
+- **代价**:OfficeViewer chunk 529KB → 1134KB(gzip 172KB → 329KB),属于该页懒加载,不影响首屏;`npm audit` 的 high 清零。
+- **改名**:`text-counter` → 字数统计、`text-stats` → 文本分析、`color-tool` → 颜色取色与对比度、`color-toolkit` → 配色助手;同步改页面标题与 README 分类清单,key / 路由 / 桌面图标不变。
+- **pinia 2.3.1 → 4.1.0**:`createPinia` / `defineStore` 用法无需改动;`type-check` 0 错误,桌面首页、商店搜索、浮层窗口、明暗主题持久化回归正常。
+- **验证**:用 ExcelJS 生成 7 行 × 5 列测试表(中文、逗号 / 引号、日期、`C2*10` 公式及缓存结果 30/50、A5:B5 合并、多行文本、富文本、浮动图片、双工作表),CDP 上传后表格 / 合并 / 日期 / 公式缓存值 / 工作表切换 / 图片画廊(1×1 已加载)全部正确;CSV 为 BOM + 标准转义且合并标题不重复,JSON 5 行且合并格为空;`.xls` 提示正确;搜索「文本」出现「文本分析」、搜索「配色」出现「配色助手」、搜索「颜色」出现「颜色取色与对比度」;主题切换后刷新仍保持;全程 0 console error。
+
 ---
 
 ## 9. 下次接手推荐动作
 
 1. 核基线:`npm run type-check`、`npm run build`,`git status -sb` 应为空,`git rev-parse HEAD origin/main` 应相等。
-2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② `xlsx` 是否换 `exceljs`;③ 两组同名应用是否改名;④ pinia 4 / vue-router 5 / TypeScript 7 大版本升级。TURN 中继已于更早明确「保持现状」,不再讨论。
+2. **B 类应用多数已被用户否决**(2026-11-12):PDF 裁剪 / 随机图片 / 浏览器插件 / 真云同步 —— **不要再提**。其中 **PDF 套件(2026-11-19 `pdf-toolkit`)与 图片去背景/证件照(2026-11-19 `id-photo`)已被用户点名要求并完成**,不算在否决范围内。后续可推进的只剩 C 类工程债与用户新提出的需求。C 类里**需要用户参与或拍板**的有:① LanTransfer 真实跨网人工验证(大厅 + 6 位配对码两种模式,需真机);② vue-router 5 / TypeScript 7 大版本升级(2026-12-01 已完成 `xlsx → exceljs`、同名应用改名、pinia 4)。TURN 中继已于更早明确「保持现状」,不再讨论。
 3. 若继续加应用,严格按 **4.1 的 6 步 SOP**,每批做完就 commit + push,并回来更新本文件第 3 节数量与第 8 节时间线。
 4. 任何「要不要接第三方服务 / 重型库」的取舍,**先问用户再动手**。
-5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 组件级错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 其余(换 `exceljs`、同名应用改名、大版本升级)按用户意愿排期。没有新需求时不要自行开新应用。
+5. **建议的优先顺序**(2026-12-01):云同步真实账号端到端复验(需用户提供测试账号 / 已登录会话)→ PWA 更新提示 / 窄屏适配 / 窗口最大化 / 错误边界 + `npm run verify` 已交付,建议在真机(iOS Safari / Android)再人工点一遍 → LanTransfer 真机验证需用户配合 → 大版本升级剩余 vue-router 5 / TypeScript 7(用户已同意升级方向,但需单独排期并做全站回归)。没有新需求时不要自行开新应用。

@@ -172,7 +172,7 @@ const onUploadChange = (f: UploadFile) => onImgFile(f.raw as File)
 
 <template>
   <ToolPage>
-    <template #title>颜色工具</template>
+    <template #title>颜色取色与对比度</template>
     <template #desc>取色器与 HEX / RGB / HSL / CMYK 换算,生成深浅色阶,校验 WCAG 文本对比度。</template>
 
     <el-card shadow="never">

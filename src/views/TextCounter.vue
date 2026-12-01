@@ -54,7 +54,7 @@ function clearAll() {
 
 <template>
   <ToolPage>
-    <template #title>文本统计</template>
+    <template #title>字数统计</template>
     <template #desc>即时统计文本字符数、汉字/英文词数、标点与字节大小;并给出高频词排行。</template>
 
     <el-row :gutter="16">

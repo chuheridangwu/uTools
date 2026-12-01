@@ -96,7 +96,7 @@ export const TOOLS: ToolMeta[] = [
 
   // ────────────────────────── 文本工具 ──────────────────────────
   {
-    key: 'text-counter', path: '/text-counter', name: '文本统计', icon: 'Notebook',
+    key: 'text-counter', path: '/text-counter', name: '字数统计', icon: 'Notebook',
     category: 'text', accent: '#10b981',
     short: '字数/词数/行数/UTF-8 字节数', keywords: ['字数', '统计', '文本', 'counter', '字符'],
     desc: '统计字符、中英文词数、行数、段落数与 UTF-8 字节数,附常用文本清理操作。',
@@ -161,7 +161,7 @@ export const TOOLS: ToolMeta[] = [
     desc: '读取 JPG/HEIC 照片中的 EXIF 元数据:相机型号、曝光时间、ISO、焦距与 GPS 经纬度等。',
   },
   {
-    key: 'color-tool', path: '/color-tool', name: '颜色工具', icon: 'SoldOut',
+    key: 'color-tool', path: '/color-tool', name: '颜色取色与对比度', icon: 'SoldOut',
     category: 'image', accent: '#a855f7',
     short: '取色 / 换算 / 深浅梯度 / 对比度', keywords: ['颜色', '取色', 'color', 'hex', 'rgb', 'hsl'],
     desc: '系统吸管或图片取色,展示 HEX/RGB/HSL/CMYK 换算与深浅色阶,并校验 WCAG 文本对比度。',
@@ -209,8 +209,8 @@ export const TOOLS: ToolMeta[] = [
   {
     key: 'office-viewer', path: '/office-viewer', name: 'Office 文档预览', icon: 'Document',
     category: 'data', accent: '#185abd', isNew: true,
-    short: '本地预览 Word(.docx)与 Excel(.xls/.xlsx)/CSV', keywords: ['word', 'doc', 'docx', 'xls', 'xlsx', 'excel', 'office', '文档', '预览', '在线查看', '嵌入图片'],
-    desc: '在浏览器本地解析并预览 Office 文件,不上传:Word 按原始排版渲染(分页/表格/图片),Excel 多工作表切换表格化展示,WPS「图片嵌入单元格」自动回填到对应位置(点击放大);.doc 为 97-2003 二进制格式请另存为 .docx。',
+    short: '本地预览 Word(.docx)与 Excel(.xlsx)/CSV', keywords: ['word', 'doc', 'docx', 'xls', 'xlsx', 'excel', 'office', '文档', '预览', '在线查看', '嵌入图片'],
+    desc: '在浏览器本地解析并预览 Office 文件,不上传:Word 按原始排版渲染(分页/表格/图片),Excel 多工作表切换表格化展示,WPS「图片嵌入单元格」自动回填到对应位置(点击放大);.doc / .xls 为 97-2003 二进制格式,请另存为 .docx / .xlsx。',
   },
   {
     key: 'pdf-toolkit', path: '/pdf-toolkit', name: 'PDF 工具箱', icon: 'Files', category: 'data', accent: '#ef4444', isNew: true,

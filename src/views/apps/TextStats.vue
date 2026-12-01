@@ -68,7 +68,7 @@ const METRICS = computed(() => [
   <div class="ts">
     <div class="head">
       <div>
-        <h3 class="title">文本统计</h3>
+        <h3 class="title">文本分析</h3>
         <p class="sub">实时统计字数、词数、行数与阅读时长</p>
       </div>
       <div class="acts">

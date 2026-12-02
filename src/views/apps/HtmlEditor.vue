@@ -38,8 +38,10 @@ function run() {
   const f = iframeRef.value
   if (!f) return
   const html = code.value
-  // 本地编辑器自己的代码,同源预览即可;仍拦弹窗 / 表单提交 / 顶级导航
-  f.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+  // 预览代码可能来自剪贴板 / 网络,不能给 allow-same-origin:
+  // sandbox 同时允许 scripts + same-origin 时,脚本能读写父页面 DOM / localStorage(等于没有沙箱)。
+  // 只留 allow-scripts,脚本在 opaque origin 里跑,仍会拦弹窗 / 表单提交 / 顶级导航。
+  f.setAttribute('sandbox', 'allow-scripts')
   f.srcdoc = html
   docLen.value = html.length
 }
@@ -117,7 +119,7 @@ onMounted(() => run())
       </div>
     </div>
 
-    <p class="foot">说明:预览在本页同源沙箱 iframe 中渲染(拦弹窗 / 表单提交 / 顶级导航);自动刷新在停止输入约 0.6 秒后触发,也可手动点「运行」。</p>
+    <p class="foot">说明:预览在独立沙箱 iframe 中渲染(无同源权限,拦弹窗 / 表单提交 / 顶级导航);自动刷新在停止输入约 0.6 秒后触发,也可手动点「运行」。</p>
   </div>
 </template>
 

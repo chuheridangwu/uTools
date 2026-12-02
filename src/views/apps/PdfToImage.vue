@@ -11,6 +11,7 @@ import { ElMessage } from 'element-plus'
 import { Download, Picture, RefreshLeft } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
 import { buildZipAsync, downloadBlob } from '@/utils/zip'
+import { loadPdfjs } from '@/utils/pdfjs'
 
 /* ------------------------------ 状态 ------------------------------ */
 const fileInput = ref<HTMLInputElement>()
@@ -47,31 +48,7 @@ const hasData = computed(() => pages.value.length > 0)
 const totalBytes = computed(() => pages.value.reduce((n, p) => n + p.blob.size, 0))
 
 /* ------------------------------ pdf.js 懒加载 ------------------------------ */
-let pdfjs: typeof import('pdfjs-dist') | null = null
-async function loadPdfjs() {
-  if (pdfjs) return pdfjs
-  // 主线程垫片(Safari 18.x 等:pdf.js 6 用了 Map.getOrInsertComputed 等新 API)
-  const [{ installPdfPolyfills }, lib] = await Promise.all([
-    import('@/utils/pdfPolyfills'),
-    import('pdfjs-dist'),
-  ])
-  installPdfPolyfills()
-  // worker 用自带垫片的入口文件(Safari 18.x 里官方 worker 一启动就会挂)。
-  // 必须用 ?worker&url + workerSrc,不能自己 new Worker + workerPort:后者在部分场景
-  // 首个 GetDocRequest 在 worker 就绪前发出会丢失,表现为「第一次选文件没反应,再选一次才行」
-  // (PdfToolkit 已踩过同一个坑,见交接文档第 7 节)。
-  try {
-    const customWorkerUrl = (await import('../../pdfWorker.ts?worker&url')).default
-    lib.GlobalWorkerOptions.workerSrc = customWorkerUrl
-  } catch (e) {
-    // 极端环境(如被 CSP 拦截)退回官方 workerSrc;垫片已在主线程,假 worker 路径也能工作
-    console.warn('[pdf2img] 自定义 worker 不可用,退回官方 worker:', e)
-    const workerUrl = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-    lib.GlobalWorkerOptions.workerSrc = workerUrl.default
-  }
-  pdfjs = lib
-  return lib
-}
+/* 统一走 utils/pdfjs.ts(workerSrc + 垫片 + 单例缓存),不要在本文件重复初始化 */
 
 /* ------------------------------ 选择文件 ------------------------------ */
 function onPick() { fileInput.value?.click() }

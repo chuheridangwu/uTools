@@ -4,7 +4,7 @@
  * 使用 exifr 解析照片元数据:相机、镜头、曝光、ISO、焦距、GPS、拍摄时间等,本地读取不上传。
  */
 import type { UploadFile } from 'element-plus'
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import * as exifr from 'exifr'
 import ToolPage from '@/components/ToolPage.vue'
@@ -96,7 +96,8 @@ async function onFile(f: File) {
       push('核心', 'GPS 经度', data.longitude.toFixed(6))
     }
     rows.value = Object.entries(groupMap).flatMap(([g, items]) => items.map(([k, v]) => ({ group: g, key: k, value: v })))
-    // 缩略图预览
+    // 缩略图预览:换文件时先释放上一张的 objectURL
+    if (thumbUrl.value) URL.revokeObjectURL(thumbUrl.value)
     thumbUrl.value = URL.createObjectURL(f)
   } catch (e) {
     ElMessage.error(`解析失败: ${(e as Error).message}`)
@@ -116,6 +117,10 @@ function copyEl(k: string, v: string) {
 
 /** on-change 统一包装(模板内不便写泛型注解) */
 const onUploadChange = (f: UploadFile) => onFile(f.raw as File)
+
+onBeforeUnmount(() => {
+  if (thumbUrl.value) URL.revokeObjectURL(thumbUrl.value)
+})
 </script>
 
 <template>

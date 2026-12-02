@@ -142,7 +142,9 @@ const hasImg = ref(false)
 
 function onImgFile(f: File) {
   const img = new Image()
+  const url = URL.createObjectURL(f)
   img.onload = () => {
+    URL.revokeObjectURL(url)
     const c = canvasRef.value!
     c.width = img.naturalWidth
     c.height = img.naturalHeight
@@ -150,7 +152,8 @@ function onImgFile(f: File) {
     ctx.drawImage(img, 0, 0)
     hasImg.value = true
   }
-  img.src = URL.createObjectURL(f)
+  img.onerror = () => URL.revokeObjectURL(url)
+  img.src = url
 }
 
 function handleClick(e: MouseEvent) {

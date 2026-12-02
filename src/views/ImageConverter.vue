@@ -4,7 +4,7 @@
  * 浏览器本地完成 PNG/JPEG/WebP 互转:上传若干图片 → 设定格式/质量/缩放 → 单个或批量下载。
  */
 import type { UploadFile } from 'element-plus'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import ToolPage from '@/components/ToolPage.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
@@ -17,6 +17,8 @@ interface Item {
   img: HTMLImageElement
   blob?: Blob
   sizeKb?: number
+  /** 预览地址:必须在增删/转换时 revoke,不能放在模板里每次 render 都 create */
+  thumbUrl: string
 }
 
 const items = ref<Item[]>([])
@@ -39,7 +41,7 @@ async function onFiles(files: FileList | File[]) {
       const f = arr[i]
       try {
         const img = await loadImage(f)
-        items.value.push({ file: f, img })
+        items.value.push({ file: f, img, thumbUrl: URL.createObjectURL(f) })
       } catch {
         ElMessage.warning(`${f.name} 无法加载`)
       }
@@ -66,6 +68,9 @@ async function convertOne(it: Item): Promise<Blob> {
 async function previewOne(it: Item) {
   it.blob = await convertOne(it)
   it.sizeKb = Math.round((it.blob.size / 1024) * 100) / 100
+  // 预览切到转换结果:先释放旧地址,避免每次转换泄漏一个 objectURL
+  URL.revokeObjectURL(it.thumbUrl)
+  it.thumbUrl = URL.createObjectURL(it.blob)
 }
 
 /** 全部转换 */
@@ -107,18 +112,21 @@ async function downloadAll() {
 }
 
 function removeItem(i: number) {
+  URL.revokeObjectURL(items.value[i].thumbUrl)
   items.value.splice(i, 1)
 }
 
 function clearAll() {
+  for (const it of items.value) URL.revokeObjectURL(it.thumbUrl)
   items.value = []
 }
 
+onBeforeUnmount(() => {
+  for (const it of items.value) URL.revokeObjectURL(it.thumbUrl)
+})
+
 const totalIn = computed(() => items.value.reduce((s, i) => s + i.file.size, 0))
 const totalOut = computed(() => items.value.reduce((s, i) => s + (i.blob?.size ?? 0), 0))
-
-/** 预览地址帮助函数(模板中无法直接使用全局 URL 构造器) */
-const objUrlOf = (b: Blob) => URL.createObjectURL(b)
 
 /** on-change 统一包装(模板内不便写泛型注解) */
 const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
@@ -167,7 +175,7 @@ const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
     <div v-if="items.length" class="mt12 grid">
       <el-card v-for="(it, i) in items" :key="i" shadow="never">
         <div class="thumb">
-          <img :src="objUrlOf(it.blob ?? it.file)" :alt="it.file.name" />
+          <img :src="it.thumbUrl" :alt="it.file.name" />
         </div>
         <div class="name mono">{{ it.file.name }}</div>
         <div class="muted small">

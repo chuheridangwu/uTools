@@ -13,6 +13,7 @@ import { PDFDocument, degrees } from 'pdf-lib'
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
 import ToolPage from '@/components/ToolPage.vue'
 import { buildZipAsync, downloadBlob } from '@/utils/zip'
+import { loadPdfjs } from '@/utils/pdfjs'
 
 /* ------------------------------ 通用状态 ------------------------------ */
 type TabKey = 'merge' | 'organize' | 'stamp' | 'protect' | 'read'
@@ -37,29 +38,7 @@ const readInput = ref<HTMLInputElement>()
 const fmtSize = (n: number) => (n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`)
 
 /* ------------------------------ pdf.js 懒加载 ------------------------------ */
-let pdfjs: typeof import('pdfjs-dist') | null = null
-async function loadPdfjs() {
-  if (pdfjs) return pdfjs
-  const [{ installPdfPolyfills }, lib] = await Promise.all([
-    import('@/utils/pdfPolyfills'),
-    import('pdfjs-dist'),
-  ])
-  installPdfPolyfills()
-  try {
-    // 用 ?worker&url 取得「带垫片的自定义 worker」产物地址,再以 workerSrc 交给 pdf.js 自行创建。
-    // 相比手动 new Worker + GlobalWorkerOptions.workerPort,workerSrc 由 pdf.js 掌控 worker
-    // 生命周期与消息通道,配合 Vite 的模块 worker 产物更稳(实测不会出现 worker 只回 ready、
-    // 后续 GetDocRequest 无响应而卡死的情况)。
-    const customWorkerUrl = (await import('../pdfWorker.ts?worker&url')).default
-    lib.GlobalWorkerOptions.workerSrc = customWorkerUrl
-  } catch (e) {
-    console.warn('[pdf-toolkit] 自定义 worker 不可用,退回官方 worker:', e)
-    const workerUrl = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-    lib.GlobalWorkerOptions.workerSrc = workerUrl.default
-  }
-  pdfjs = lib
-  return lib
-}
+/* 统一走 utils/pdfjs.ts(workerSrc + 垫片 + 单例缓存),不要在本文件重复初始化 */
 
 /* ====================================================================== *
  * 一、合并 PDF

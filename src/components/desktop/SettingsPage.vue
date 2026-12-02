@@ -72,7 +72,9 @@ function onUploadWallpaper(e: Event) {
   if (!file) return
   if (!file.type.startsWith('image/')) { ElMessage.warning('请选择图片文件'); return }
   const img = new Image()
+  const url = URL.createObjectURL(file)
   img.onload = () => {
+    URL.revokeObjectURL(url)
     const max = 1600
     const scale = Math.min(1, max / Math.max(img.width, img.height))
     const canvas = document.createElement('canvas')
@@ -85,7 +87,8 @@ function onUploadWallpaper(e: Event) {
       refreshStorage()
     } catch { ElMessage.error('图片处理失败') }
   }
-  img.src = URL.createObjectURL(file)
+  img.onerror = () => URL.revokeObjectURL(url)
+  img.src = url
 }
 
 /* ------------------------------ 备份 ------------------------------ */

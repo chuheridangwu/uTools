@@ -192,6 +192,7 @@ async function exportCrop() {
 
   const type = 'image/' + cfg.format
   let url: string
+  let revokeUrl = ''
   try {
     url = canvas.toDataURL(type, 0.95)
   } catch {
@@ -201,12 +202,14 @@ async function exportCrop() {
       return
     }
     url = URL.createObjectURL(fb)
+    revokeUrl = url
   }
   const ext = cfg.format
   const a = document.createElement('a')
   a.href = url
   a.download = (imgName.value.replace(/\.[^.]+$/, '') || 'crop') + `_crop_${outW}x${outH}.` + ext
   a.click()
+  if (revokeUrl) setTimeout(() => URL.revokeObjectURL(revokeUrl), 1000)
   ElMessage.success(`已导出 ${outW} × ${outH}`)
 }
 

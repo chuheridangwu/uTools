@@ -5,7 +5,7 @@
  * 与 ImageConverter 的差别:这里强调"统一规则 + 收益统计 + 全部下载"。
  */
 import type { UploadFile } from 'element-plus'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete as DeleteIcon } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
@@ -21,6 +21,8 @@ interface Row {
   blob?: Blob
   w?: number
   h?: number
+  /** 预览地址:增删/处理时 revoke,不能在模板里每次 render 都 create */
+  thumbUrl: string
 }
 
 const rows = ref<Row[]>([])
@@ -94,7 +96,7 @@ function onFiles(files: FileList | File[]) {
     .filter((f) => f.type.startsWith('image/'))
     .forEach(async (f) => {
       try {
-        rows.value.push({ file: f, img: await loadImage(f) })
+        rows.value.push({ file: f, img: await loadImage(f), thumbUrl: URL.createObjectURL(f) })
       } catch {
         ElMessage.warning(`${f.name} 加载失败`)
       }
@@ -112,6 +114,8 @@ async function processOne(r: Row): Promise<void> {
   r.blob = await canvasToBlob(canvas, fmt.value, q)
   r.w = width
   r.h = height
+  URL.revokeObjectURL(r.thumbUrl)
+  r.thumbUrl = URL.createObjectURL(r.blob)
 }
 
 async function processAll() {
@@ -130,14 +134,20 @@ async function processAll() {
   }
 }
 
- /** 移除某行(释放预览用的 objectURL 交给浏览器 GC,此处无需刻意 revoke) */
+/** 移除某行:必须同步释放预览 objectURL,浏览器不会自动回收 */
 function removeRow(i: number) {
+  URL.revokeObjectURL(rows.value[i].thumbUrl)
   rows.value.splice(i, 1)
 }
 
 function clearRows() {
+  for (const r of rows.value) URL.revokeObjectURL(r.thumbUrl)
   rows.value = []
 }
+
+onBeforeUnmount(() => {
+  for (const r of rows.value) URL.revokeObjectURL(r.thumbUrl)
+})
 
 const totalIn = computed(() => rows.value.reduce((s, r) => s + r.file.size, 0))
 const totalOut = computed(() => rows.value.reduce((s, r) => s + (r.blob?.size ?? 0), 0))
@@ -149,9 +159,6 @@ const namingDemo = computed(() => {
   const orig = rows.value[0]?.file.name ?? 'photo.jpg'
   return outBaseName(0, orig) + '.' + extOf(fmt.value) + (packZip.value ? '(ZIP)' : '(逐个)')
 })
-
-/** 预览地址帮助函数(模板中无法直接使用全局 URL 构造器) */
-const objUrlOf = (b: Blob) => URL.createObjectURL(b)
 
 /** on-change 统一包装(模板内不便写泛型注解) */
 const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
@@ -240,7 +247,7 @@ const onUploadChange = (f: UploadFile) => onFiles([f.raw as File])
 
     <div v-if="rows.length" class="mt12 list">
       <div v-for="(r, i) in rows" :key="i" class="row">
-        <img class="mini" :src="objUrlOf(r.blob ?? r.file)" :alt="r.file.name" />
+        <img class="mini" :src="r.thumbUrl" :alt="r.file.name" />
         <div class="flex1">
           <div class="mono name">{{ r.file.name }}<template v-if="r.blob"> → <b>{{ outBaseName(i, r.file.name) }}.{{ extOf(fmt) }}</b></template></div>
           <div class="muted small">

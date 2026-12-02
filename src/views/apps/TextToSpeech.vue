@@ -4,7 +4,7 @@
  * 基于浏览器内置的 Web Speech API,把文字朗读出来;
  * 可选择声音、语速、音调与音量,支持暂停/继续/停止。
  */
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { VideoPause, VideoPlay, RefreshLeft, SwitchButton } from '@element-plus/icons-vue'
 
@@ -81,6 +81,13 @@ onMounted(() => {
   loadVoices()
   if ('speechSynthesis' in window) {
     window.speechSynthesis.onvoiceschanged = loadVoices
+  }
+})
+
+onBeforeUnmount(() => {
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel()
+    window.speechSynthesis.onvoiceschanged = null
   }
 })
 </script>

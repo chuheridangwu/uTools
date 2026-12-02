@@ -105,6 +105,12 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 ### 3.3 最近一次交付
 
+**2026-12-02 同类问题审计修复**:
+- `utils/pdfjs.ts`:PdfToolkit / PdfToImage 的 pdf.js 初始化合并为单例,统一 `pdfWorker.ts?worker&url` + `workerSrc`,避免再次出现「首次请求丢失」类问题。
+- 预览 objectURL 修复:ImageConverter / ImageBatchProcess 不再在模板里调用 `createObjectURL`(原来每次 render 都新建且不回收,导致图片反复重载与内存增长),改为条目自带 `thumbUrl`,增删/转换/卸载时 revoke;ExifViewer / ColorTool / SettingsPage 壁纸 / ImageCrop 兜底导出同样补 revoke。
+- `TextToSpeech` 卸载时 `speechSynthesis.cancel()` 并清空 `onvoiceschanged`,关闭应用后不再继续朗读。
+- `HtmlEditor` 预览沙箱去掉 `allow-same-origin`(scripts + same-origin 等于没有沙箱),改为 `sandbox="allow-scripts"`,示例预览实测正常。
+
 **2026-12-01 最近三批**(细节见第 8 节 `e868bba` / `c63b8eb` / `4d36d40`):
 - **PDF 转图片「第一次选文件没反应」修复**:`PdfToImage.vue` 原来自己 `new Worker` + `GlobalWorkerOptions.workerPort`,首个 `GetDocRequest` 在 worker 就绪前发出会丢,必须再选一次才生效;改为与 `PdfToolkit` 一致的 `pdfWorker.ts?worker&url` + `workerSrc`,并在解析阶段显示「正在解析 PDF…」。CDP 实测首次选择 216ms 出 3 页。
 - **`4d36d40` 本地长任务统一进度**:`utils/taskProgress.ts` + `components/TaskProgress.vue` 右下角浮层;`utils/zip.ts` 新增 `buildZipAsync()`;接入图片转换/压缩/批量处理、GIF、图片转 PDF、PDF 工具箱、PDF 转图片、长图拼接、CSV、在线解压。CDP 实测 20MB / 40 文件 ZIP 解压 + 重打包,`unzip -t` 校验通过;10 个页面 0 console error。
@@ -253,6 +259,7 @@ src/
   router/index.ts                # import.meta.glob 动态路由 + ?p= query 深链接
   services/supabase.ts           # Supabase 客户端(动态加载;未配置 env 返回 null)
   utils/zip.ts                   # 纯前端 ZIP 打包 / 读取(在线解压 / PDF 转图片 / PDF 工具箱 / 批量处理共用;长任务用 buildZipAsync)
+  utils/pdfjs.ts                 # ★ pdf.js 单例加载(垫片 + ?worker&url/workerSrc),PdfToolkit / PdfToImage 共用
   utils/upload.ts                # XHR 上传进度 sendWithProgress(仅 multipart 文件上传,支持 AbortSignal)
   utils/taskProgress.ts          # ★ 本地长任务进度状态 useTaskProgress(begin / update / setDetail / finish)
   components/TaskProgress.vue    # ★ 右下角进度浮层(确定 / 不确定进度),配合 useTaskProgress 使用
@@ -372,7 +379,9 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 27. **多文件 ZIP 打包一律用 `buildZipAsync()`**:同步 `buildZip()` 在大文件上会占满主线程,按钮 loading / 进度浮层都不会动(假死)。`buildZipAsync()` 逐条目让出并回报进度;只在确实不需要进度的小数据场景保留同步版。
 28. **`TaskProgress` 固定 `z-index: 2200`**:页面自建全屏遮罩时不要把 z-index 设得比它高,否则进度被盖住(如 `PdfToolkit` 的 `busy-mask` 用 2000)。同一页面同时用两种遮罩时,优先合并成一个。
 29. **`package-lock.json` 要按 Cloudflare 的 npm 10 生成**:本地 npm 11 生成的 lock 可能把 dev 版 `unplugin@2.3.11` 提升到顶层、prod 版 `3.7.0` 嵌套;Cloudflare 的 `npm ci`(npm 10)会报 `Missing: unplugin@3.7.0 from lock file`。修法:`npx -y npm@10.9.2 install --package-lock-only`,再 `npx -y npm@10.9.2 ci --dry-run` 验证。2026-12-01 因 vue-router 5 引入 `unplugin@3.7.0` 踩过一次。
-30. **pdf.js 的 worker 只用 `pdfWorker.ts?worker&url` + `GlobalWorkerOptions.workerSrc`,不要自己 `new Worker` + `workerPort`**:后者首个 `GetDocRequest` 可能赶在 worker 就绪前发出而丢失,表现是「第一次选文件没反应,再选一次就能用」,且解析阶段没有 `numPages`,进度条所在的设置区还没渲染,用户完全看不到反馈。`PdfToolkit` 与 `PdfToImage` 均已在 2026-12-01 统一为 `workerSrc`。
+30. **pdf.js 的 worker 只用 `pdfWorker.ts?worker&url` + `GlobalWorkerOptions.workerSrc`,不要自己 `new Worker` + `workerPort`**:后者首个 `GetDocRequest` 可能赶在 worker 就绪前发出而丢失,表现是「第一次选文件没反应,再选一次就能用」,且解析阶段没有 `numPages`,进度条所在的设置区还没渲染,用户完全看不到反馈。`PdfToolkit` 与 `PdfToImage` 均已在 2026-12-01 统一为 `workerSrc`,并抽到 `utils/pdfjs.ts`。
+31. **禁止在模板表达式里 `URL.createObjectURL()`**:模板每次重渲染都会执行,`<img :src="objUrlOf(item.blob)">` 会不断产生新地址且旧地址永不回收,表现为图片闪烁、内存持续上涨。2026-12-02 已修 `ImageConverter` / `ImageBatchProcess`,正确做法是条目创建时算一次 `thumbUrl`,`remove/clear/onBeforeUnmount` 时 `revokeObjectURL`。
+32. **`iframe` 的 `sandbox` 不要同时给 `allow-scripts` 与 `allow-same-origin`**:同源 + 可执行脚本时,iframe 内代码能直接读写父页面 DOM / `localStorage`(Supabase 会话也在里面),等于没有沙箱。`HtmlEditor` 已改为只给 `allow-scripts`。
 
 ---
 

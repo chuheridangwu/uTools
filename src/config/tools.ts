@@ -25,19 +25,19 @@ export const TOOLS: ToolMeta[] = [
     key: 'json-viewer', path: '/json-viewer', name: 'JSON 查看器', icon: 'DataBoard',
     category: 'dev', accent: '#6366f1',
     short: '格式化 / 折叠 / 键值编辑 / 转 XML', keywords: ['json', '格式化', '压缩', '校验', 'tree', '折叠', '转xml'],
-    desc: '完整对齐 json.cn:左侧输入带行号、右侧格式化结果可折叠与直接编辑键值,网址自动变链接、图片地址点击可预览小图,支持压缩、转 XML、保存与复制。',
+    desc: '完整对齐 json.cn:左侧输入带行号、右侧格式化结果可折叠与直接编辑键值,网址自动变链接、图片地址点击可预览小图,支持压缩、转 XML、JSONPath 查询、保存与复制。',
   },
   {
     key: 'json-generator', path: '/json-generator', name: 'JSON 生成器', icon: 'MagicStick',
     category: 'dev', accent: '#8b5cf6', isNew: true,
     short: '按字段模板批量生成模拟数据', keywords: ['json', 'mock', '假数据', '生成', '模拟'],
-    desc: '自定义字段模板(姓名/邮箱/UUID/数字区间等),按条数批量生成测试 JSON 数据并导出。',
+    desc: '自定义字段模板(姓名/邮箱/UUID/数字区间等),支持固定随机种子复现,按条数生成并导出 JSON / CSV / SQL。',
   },
   {
     key: 'code-generator', path: '/code-generator', name: '代码生成器', icon: 'Document',
     category: 'dev', accent: '#06b6d4',
     short: 'JSON → TS / Vue / Python / SQL / MD', keywords: ['typescript', 'interface', 'python', 'sql', '代码生成', '模板'],
-    desc: '以 JSON 样例或字段定义为输入,一键生成 TypeScript 接口、Vue3 组件、Python 类、SQL 建表与 Markdown 表格。',
+    desc: '输入单个对象或对象数组样例,合并推断嵌套/联合/可选字段,生成 TypeScript / Vue3 / Python / SQL / Markdown / JSON Schema。',
   },
   {
     key: 'timestamp', path: '/timestamp', name: '时间戳转换', icon: 'Timer',

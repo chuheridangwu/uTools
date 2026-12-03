@@ -44,6 +44,10 @@ const foldedAll = ref(false)
 const error = ref('')
 const zipText = ref('')
 const xmlText = ref('')
+const jsonPath = ref('$')
+const pathResults = ref<Array<{ path: string; value: unknown }>>([])
+const pathError = ref('')
+const showPath = ref(false)
 
 const leftPct = ref(41.67)
 const dragging = ref(false)
@@ -77,6 +81,11 @@ const imagePreview = ref<ImgPreview | null>(null)
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** HTML 属性上下文必须额外转义引号;用于动态 href,防止输入 JSON 注入属性。 */
+function escAttr(s: string): string {
+  return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
 function isUrl(s: string): boolean {
@@ -174,7 +183,7 @@ function renderValue(v: unknown, depth: number): string {
     let body = `"${inner}"`
     if (isUrl(v)) {
       const cls = isImageUrl(v) ? 'jv-link jv-img-link' : 'jv-link'
-      body = `"<a class="${cls}" href="${esc(v)}" target="_blank" rel="noreferrer">${inner}</a>"`
+      body = `"<a class="${cls}" href="${escAttr(v)}" target="_blank" rel="noreferrer">${inner}</a>"`
     }
     return `<span class="jv-str" contenteditable="true">${body}</span>`
   }
@@ -388,6 +397,8 @@ function parseAndRender(): void {
   }
   parsedValue = res.value
   parsedOk = true
+  pathResults.value = []
+  pathError.value = ''
   zipText.value = unwrapBig(JSON.stringify(res.value))
   xmlText.value = jsonToXml(res.value)
   viewMode.value = 'json'
@@ -401,8 +412,88 @@ function silentParse(text: string): void {
   if (!res.ok) return
   parsedValue = res.value
   parsedOk = true
+  pathResults.value = []
+  pathError.value = ''
   zipText.value = unwrapBig(JSON.stringify(res.value))
   xmlText.value = jsonToXml(res.value)
+}
+
+type PathStep = { kind: 'prop'; value: string } | { kind: 'index'; value: number } | { kind: 'wildcard' }
+
+/** 支持 JSONPath 核心子集:$、.key、['key']、[index]、[*];不支持过滤器/递归下降。 */
+function parseJsonPath(source: string): PathStep[] {
+  const text = source.trim()
+  if (!text.startsWith('$')) throw new Error('路径必须以 $ 开头')
+  const steps: PathStep[] = []
+  let i = 1
+  while (i < text.length) {
+    if (text[i] === '.') {
+      i++
+      if (text[i] === '.') throw new Error('暂不支持递归下降 ..')
+      const start = i
+      while (i < text.length && /[\w$-]/.test(text[i])) i++
+      if (start === i) throw new Error(`属性名缺失(位置 ${i + 1})`)
+      steps.push({ kind: 'prop', value: text.slice(start, i) })
+      continue
+    }
+    if (text[i] === '[') {
+      const close = text.indexOf(']', i + 1)
+      if (close < 0) throw new Error('缺少 ]')
+      const part = text.slice(i + 1, close).trim()
+      if (part === '*') steps.push({ kind: 'wildcard' })
+      else if (/^\d+$/.test(part)) steps.push({ kind: 'index', value: Number(part) })
+      else if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+        let key = part.slice(1, -1)
+        if (part.startsWith('"')) key = JSON.parse(part)
+        else key = key.replace(/\\(['\\])/g, '$1')
+        steps.push({ kind: 'prop', value: key })
+      } else throw new Error(`不支持的选择器 [${part}]`)
+      i = close + 1
+      continue
+    }
+    throw new Error(`无法解析路径(位置 ${i + 1})`)
+  }
+  return steps
+}
+
+function runJsonPath(): void {
+  pathResults.value = []
+  pathError.value = ''
+  if (!parsedOk) { pathError.value = '请先输入有效 JSON'; return }
+  try {
+    const steps = parseJsonPath(jsonPath.value)
+    let nodes: Array<{ path: string; value: unknown }> = [{ path: '$', value: parsedValue }]
+    if (jsonPath.value.trim() === '$') {
+      pathResults.value = nodes
+      return
+    }
+    for (const step of steps) {
+      const next: typeof nodes = []
+      for (const node of nodes) {
+        if (step.kind === 'prop' && node.value !== null && typeof node.value === 'object' && !Array.isArray(node.value)) {
+          const obj = node.value as Record<string, unknown>
+          if (Object.prototype.hasOwnProperty.call(obj, step.value)) {
+            const keyPath = /^[\w$-]+$/.test(step.value) ? `.${step.value}` : `[${JSON.stringify(step.value)}]`
+            next.push({ path: node.path + keyPath, value: obj[step.value] })
+          }
+        } else if (step.kind === 'index' && Array.isArray(node.value) && step.value < node.value.length) {
+          next.push({ path: `${node.path}[${step.value}]`, value: node.value[step.value] })
+        } else if (step.kind === 'wildcard' && node.value !== null && typeof node.value === 'object') {
+          if (Array.isArray(node.value)) node.value.forEach((value, index) => next.push({ path: `${node.path}[${index}]`, value }))
+          else Object.entries(node.value as Record<string, unknown>).forEach(([key, value]) => {
+            const keyPath = /^[\w$-]+$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`
+            next.push({ path: node.path + keyPath, value })
+          })
+        }
+      }
+      nodes = next.slice(0, 200)
+      if (!nodes.length) break
+    }
+    pathResults.value = nodes
+    if (!nodes.length) pathError.value = '没有匹配结果'
+  } catch (e) {
+    pathError.value = (e as Error).message
+  }
 }
 
 function onInput(): void {
@@ -479,6 +570,8 @@ function clearAll(): void {
   viewMode.value = 'json'
   foldedAll.value = false
   imagePreview.value = null
+  pathResults.value = []
+  pathError.value = ''
   void nextTick(renderTarget)
   ElMessage.success('已清空')
 }
@@ -673,7 +766,7 @@ onBeforeUnmount(() => {
   <ToolPage>
     <template #title>JSON 查看器</template>
     <template #desc>
-      格式化 / 校验 / 折叠浏览 / 键值编辑 / 压缩 / 转 XML;网址自动变链接,图片地址点击可预览小图。
+      格式化 / 校验 / 折叠浏览 / 键值编辑 / 压缩 / 转 XML / JSONPath;网址自动变链接,图片地址点击可预览小图。
     </template>
 
     <div class="jv-app" :class="{ 'is-full': fullscreen }">
@@ -749,6 +842,9 @@ onBeforeUnmount(() => {
             <button class="jv-btn" title="示例" @click="useSample">
               <el-icon><MagicStick /></el-icon>
             </button>
+            <button class="jv-btn" :class="{ active: showPath }" title="JSONPath 查询" @click="showPath = !showPath">
+              $.path
+            </button>
 
             <label class="jv-check">
               <input v-model="keepEscape" type="checkbox" @change="parseAndRender" />
@@ -762,6 +858,21 @@ onBeforeUnmount(() => {
             >
               <el-icon><ScaleToOriginal v-if="fullscreen" /><FullScreen v-else /></el-icon>
             </button>
+          </div>
+
+          <div v-if="showPath" class="jv-path-panel">
+            <el-input
+              v-model="jsonPath"
+              size="small"
+              aria-label="JSONPath 表达式"
+              placeholder="JSONPath: $.items[*].name"
+              @keydown.enter="runJsonPath"
+            >
+              <template #append><el-button size="small" @click="runJsonPath">查询</el-button></template>
+            </el-input>
+            <span class="jv-path-hint">支持 $、.属性、['属性']、[索引]、[*]；最多显示 200 项</span>
+            <div v-if="pathError" class="jv-path-error">{{ pathError }}</div>
+            <pre v-else-if="pathResults.length" class="jv-path-results">{{ pathResults.map(r => `${r.path} = ${JSON.stringify(r.value)}`).join('\n') }}</pre>
           </div>
 
           <div class="jv-bottom">
@@ -854,6 +965,7 @@ html.dark .jv-app {
   min-width: 0;
   height: 100%;
 }
+.jv-path-panel + .jv-bottom { min-height: 0; }
 
 /* 输入框 */
 .jv-src {
@@ -973,6 +1085,27 @@ html.dark .jv-app {
   width: 14px;
   height: 14px;
   accent-color: var(--jv-accent);
+}
+.jv-path-panel {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--jv-border);
+  background: var(--jv-soft);
+}
+.jv-path-hint { color: var(--jv-muted); font-size: 11px; }
+.jv-path-error { grid-column: 1 / -1; color: #dc2626; font-size: 12px; }
+.jv-path-results {
+  grid-column: 1 / -1;
+  max-height: 150px;
+  margin: 0;
+  overflow: auto;
+  color: var(--jv-text);
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* 结果区 */

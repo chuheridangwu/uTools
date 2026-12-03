@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-12-01** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-03** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -104,6 +104,13 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 > **2026-12-01 最新一次构建复核**:`index` 528.82KB(gzip 171.30KB)、`vendor-core` 419.39KB(gzip 184.76KB),首屏仍约 0.95MB;`OfficeViewer` 因 `xlsx → exceljs` 由 529KB 涨到 **1,134.65KB**(gzip 329.33KB,懒加载,只在打开 Office 预览时下载);`PdfToolkit` 549.64KB、`pdf` 450.84KB、`ImageToPdf` 392.29KB,均为懒加载。
 
 ### 3.3 最近一次交付
+
+**2026-12-03 三个开发工具增强**(`src/views/JsonViewer.vue` / `JsonGenerator.vue` / `CodeGenerator.vue`):
+- **JSON 查看器**:新增 JSONPath 查询面板,支持 `$`、`.key`、`['key']`、`[index]`、`[*]` 核心子集,结果最多 200 条并显示完整路径;不支持递归下降与过滤器,输入非法时给出中文错误。链接 `href` 增加属性级转义(`escAttr`),防止 JSON 字符串里的引号跳出属性上下文。
+- **JSON 生成器**:支持可选「随机种子」,同一种子 + 同一条数可完全复现数据(含 UUID);导出格式扩展为 **JSON / CSV / SQL**,CSV 标准引号转义,SQL 逐行 `INSERT`。
+- **代码生成器**:输入从「单个对象」扩展为「对象或对象数组」,合并所有样本字段推断嵌套 / 联合 / 可选字段(`?`);新增 **JSON Schema**(draft 2020-12)目标与 **SQLite / MySQL / PostgreSQL** 方言选择。
+- **校验中修复**:SQL 建表在样例自带 `id` 字段时会额外再生成一列自增 `id`,导致重复列名;现改为样例已有 `id`(大小写不敏感)时不再注入自增列。
+- **实测**(dev server + 浏览器真实操作):JSONPath 索引 / 通配 / 缺失路径 / 非法路径四种情况正确;注入 `https://x/"><img onerror=…>` 的链接不会生成 `<img>`、无 XSS;种子 `abc` 两次生成结果完全一致、换种子或清空后不同、种子 UUID 仍符合 v4 格式;CSV 下载 21 行(表头 + 20 条)、SQL 20 条 `INSERT`;代码生成器 TypeScript 合并字段与可选标记、JSON Schema 的 `required` / `additionalProperties`、三方言建表语句均正确,控制台 0 error。
 
 **2026-12-02 同类问题审计修复**:
 - `utils/pdfjs.ts`:PdfToolkit / PdfToImage 的 pdf.js 初始化合并为单例,统一 `pdfWorker.ts?worker&url` + `workerSrc`,避免再次出现「首次请求丢失」类问题。
@@ -741,6 +748,14 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **接入范围**:图片格式转换(读取 / 全部转换 / 全部下载)、图片压缩(多图聚合百分比)、图片批量处理、GIF 制作(绘制 + 编码两阶段)、图片转 PDF(逐张)、PDF 工具箱(合并 / 逐页缩略图 / 拆分 / 水印页码 / 压缩)、PDF 转图片(读取 + 打包)、长图拼图(导出大图,不确定进度)、CSV 查看器(>1MB 解析,不确定进度)、在线解压(解压已有进度;打包导出改为逐文件进度)、图片 / PDF 打包 ZIP 全部改为异步让出。
 - **设计取舍**:单张、一闪而过的操作不弹进度(如图片格式转换仅在多张时显示);本地解析类(Office 查看器)沿用原有 `v-loading` 文案;菜单元数据不变,仅补充 README 技术要点与本文件。
 - **验证**:`type-check` 0 错误、`npm run build` 与 `npm run verify`(5 项)通过;CDP 实测 20MB / 40 文件 ZIP 完整解压,重新打包显示「正在打包 40%」,导出 ZIP 经 `unzip -t` 校验无错误;10 个相关页面逐一打开 0 console error,图片压缩 / 在线解压浮层窗口正常挂载。
+
+### 2026-12-03 · JSON 查看器 / JSON 生成器 / 代码生成器增强
+
+- **JSON 查看器**:工具条新增「$.path」JSONPath 面板;解析器支持 `$`、`.key`、`['key']`、`[index]`、`[*]`,拒绝 `..` 递归与过滤器;结果最多 200 条,显示 `$.a[0]` 形式的完整路径,非法输入显示中文错误。`renderValue` 的链接 `href` 改用 `escAttr()` 额外转义引号,避免 JSON 字符串注入 HTML 属性。
+- **JSON 生成器**:新增可选「随机种子」,用 FNV 哈希 + 每字段/每条独立 PRNG,保证同种子同条数结果可复现(含 v4 格式 UUID,日期基准固定为 2025-01-01);导出格式可选 JSON / CSV / SQL,CSV 用标准双引号转义,SQL 逐行 `INSERT`。
+- **代码生成器**:输入支持对象或对象数组;TypeScript / Vue / Python 会合并数组所有元素的字段,缺失字段标记可选,数字/字符串等混合类型输出联合类型;新增 JSON Schema(draft 2020-12)目标;SQL 目标新增 SQLite / MySQL / PostgreSQL 方言(自增主键、标识符引号、数值类型随方言变化)。
+- **修复**:SQL 建表在样例自带 `id` 时原来会再注入一列自增 `id`,生成重复列名;现检测到已有 `id`(大小写不敏感)就跳过注入。
+- **验证**:`type-check` 0 错误、`build` 通过;dev server 浏览器实测 JSONPath 的索引 / 通配 / 缺失 / 非法路径、URL 引号注入不产生 DOM、种子复现与跨格式 UUID 一致、CSV / SQL 下载内容正确(21 行 CSV、20 条 INSERT)、TS 合并字段与可选标记、JSON Schema `required` / `additionalProperties`、三方言建表语句,控制台 0 error。
 
 ---
 

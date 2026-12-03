@@ -35,6 +35,8 @@ const lastNames = ['张', '王', '李', '赵', '刘', '陈', '杨', '黄', '周'
 const firstNames = ['伟', '芳', '娜', '敏', '磊', '军', '洋', '勇', '艳', '杰', '娟', '涛', '明', '超']
 
 const records = ref(20)
+const seed = ref('')
+const exportFormat = ref<'json' | 'csv' | 'sql'>('json')
 const fields = ref<FieldSpec[]>([
   { key: 'id', type: 'uuid', min: 0, max: 0, strsText: '' },
   { key: 'name', type: 'name', min: 0, max: 0, strsText: '' },
@@ -44,49 +46,69 @@ const fields = ref<FieldSpec[]>([
 ])
 
 /** 区间随机整数 */
-function randInt(min: number, max: number): number {
-  return Math.floor(Math.random() * (max - min + 1)) + min
+function hashSeed(text: string): number {
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
+  return hash >>> 0
+}
+
+function randomFor(recordIndex: number, fieldIndex: number, itemIndex = 0): () => number {
+  if (!seed.value.trim()) return Math.random
+  let state = (hashSeed(seed.value) ^ Math.imul(recordIndex + 1, 0x9e3779b1) ^ Math.imul(fieldIndex + 1, 0x85ebca6b) ^ Math.imul(itemIndex + 1, 0xc2b2ae35)) >>> 0
+  return () => {
+    state += 0x6d2b79f5
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function randInt(min: number, max: number, random: () => number): number {
+  return Math.floor(random() * (max - min + 1)) + min
 }
 
 /** 区间随机浮点(保留 2 位) */
-function randFloat(min: number, max: number): number {
-  return Math.round((Math.random() * (max - min) + min) * 100) / 100
+function randFloat(min: number, max: number, random: () => number): number {
+  return Math.round((random() * (max - min) + min) * 100) / 100
 }
 
 /** 按字段类型产出单个值 */
-function makeValue(f: FieldSpec): unknown {
+function makeValue(f: FieldSpec, recordIndex: number, fieldIndex: number): unknown {
+  const random = randomFor(recordIndex, fieldIndex)
   switch (f.type) {
     case 'string': {
       const pool = f.strsText
         .split(/[,，]/)
         .map((s) => s.trim())
         .filter(Boolean)
-      return pool.length ? pool[randInt(0, pool.length - 1)] : ''
+      return pool.length ? pool[randInt(0, pool.length - 1, random)] : ''
     }
     case 'uuid':
-      return uuidv4()
+      if (!seed.value.trim()) return uuidv4()
+      return `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`.replace(/[xy]/g, (c) => {
+        const r = Math.floor(random() * 16)
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+      })
     case 'int':
-      return randInt(f.min, Math.max(f.min, f.max))
+      return randInt(f.min, Math.max(f.min, f.max), random)
     case 'float':
-      return randFloat(f.min, Math.max(f.min, f.max))
+      return randFloat(f.min, Math.max(f.min, f.max), random)
     case 'bool':
-      return Math.random() < 0.5
+      return random() < 0.5
     case 'email':
-      return `${['tom', 'amy', 'jack', 'lucy'][randInt(0, 3)]}${randInt(1, 999)}@example.com`
+      return `${['tom', 'amy', 'jack', 'lucy'][randInt(0, 3, random)]}${randInt(1, 999, random)}@example.com`
     case 'name':
-      return `${lastNames[randInt(0, lastNames.length - 1)]}${firstNames[randInt(0, firstNames.length - 1)]}`
+      return `${lastNames[randInt(0, lastNames.length - 1, random)]}${firstNames[randInt(0, firstNames.length - 1, random)]}`
     case 'phone':
-      return `138${String(randInt(10000000, 99999999))}`
+      return `138${String(randInt(10000000, 99999999, random))}`
     case 'date':
-      return new Date(Date.now() - randInt(0, 3650) * 86400000).toISOString().slice(0, 10)
+      return new Date((seed.value.trim() ? Date.UTC(2025, 0, 1) : Date.now()) - randInt(0, 3650, random) * 86400000).toISOString().slice(0, 10)
     case 'ip': {
-      return `${randInt(1, 255)}.${randInt(0, 255)}.${randInt(0, 255)}.${randInt(1, 254)}`
+      return `${randInt(1, 255, random)}.${randInt(0, 255, random)}.${randInt(0, 255, random)}.${randInt(1, 254, random)}`
     }
     case 'arrayTokens':
-      // 生成一个 3~6 个随机短字符串的数组,用于演示嵌套结构
-      return Array.from({ length: randInt(3, 6) }, () =>
-        Math.random().toString(36).slice(2, 8),
-      )
+      return Array.from({ length: randInt(3, 6, random) }, (_, index) => randomFor(recordIndex, fieldIndex, index)().toString(36).slice(2, 8))
   }
 }
 
@@ -96,7 +118,10 @@ const generated = computed(() => {
   const out: Record<string, unknown>[] = []
   for (let i = 0; i < n; i++) {
     const row: Record<string, unknown> = {}
-    for (const f of fields.value) row[f.key.trim() || `field${i}`] = makeValue(f)
+    for (let fieldIndex = 0; fieldIndex < fields.value.length; fieldIndex++) {
+      const f = fields.value[fieldIndex]
+      row[f.key.trim() || `field${fieldIndex + 1}`] = makeValue(f, i, fieldIndex)
+    }
     out.push(row)
   }
   return out
@@ -123,14 +148,26 @@ async function copyIt() {
   await copyText(pretty.value) && ElMessage.success('已复制 JSON')
 }
 function downloadIt() {
-  downloadText(pretty.value, 'mock-data.json', 'application/json')
+  if (exportFormat.value === 'csv') {
+    const rows = generated.value
+    const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))]
+    const quote = (value: unknown) => `"${String(value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : value).replace(/"/g, '""')}"`
+    downloadText([keys.map(quote).join(','), ...rows.map((row) => keys.map((key) => quote(row[key])).join(','))].join('\r\n'), 'mock-data.csv', 'text/csv;charset=utf-8')
+  } else if (exportFormat.value === 'sql') {
+    const rows = generated.value
+    const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))]
+    const quoteId = (key: string) => `\`${key.replace(/`/g, '``')}\``
+    const sqlValue = (value: unknown) => value == null ? 'NULL' : typeof value === 'number' || typeof value === 'boolean' ? String(value) : `'${String(typeof value === 'object' ? JSON.stringify(value) : value).replace(/'/g, "''")}'`
+    const sql = rows.map((row) => `INSERT INTO \`mock_data\` (${keys.map(quoteId).join(', ')}) VALUES (${keys.map((key) => sqlValue(row[key])).join(', ')});`).join('\n')
+    downloadText(sql, 'mock-data.sql', 'application/sql;charset=utf-8')
+  } else downloadText(pretty.value, 'mock-data.json', 'application/json')
 }
 </script>
 
 <template>
   <ToolPage>
     <template #title>JSON 生成器</template>
-    <template #desc>自定义字段模板批量生成测试 JSON 数据,可复制/下载;不超过 5000 条生成在毫秒内完成。</template>
+    <template #desc>自定义字段模板批量生成测试数据;支持固定随机种子复现结果,并导出 JSON / CSV / SQL。</template>
 
     <el-card shadow="never">
       <template #header>
@@ -139,6 +176,7 @@ function downloadIt() {
           <div>
             <el-input-number v-model="records" :min="1" :max="5000" size="small" style="width: 120px" />
             <span class="muted" style="margin-left: 6px">条</span>
+            <el-input v-model="seed" size="small" placeholder="随机种子(可选)" style="width: 150px; margin-left: 8px" />
             <el-button size="small" type="primary" class="ml8" @click="addField">+ 加字段</el-button>
           </div>
         </div>
@@ -186,7 +224,12 @@ function downloadIt() {
           <span>生成结果({{ generated.length }} 条)</span>
           <div>
             <el-button size="small" type="primary" @click="copyIt">复制</el-button>
-            <el-button size="small" @click="downloadIt">下载 .json</el-button>
+            <el-select v-model="exportFormat" size="small" style="width: 100px; margin-right: 8px">
+              <el-option value="json" label="JSON" />
+              <el-option value="csv" label="CSV" />
+              <el-option value="sql" label="SQL" />
+            </el-select>
+            <el-button size="small" @click="downloadIt">下载 .{{ exportFormat }}</el-button>
           </div>
         </div>
       </template>

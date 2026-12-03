@@ -169,9 +169,9 @@ export const TOOLS: ToolMeta[] = [
   {
     key: 'qrcode-tool', path: '/qrcode-tool', name: '二维码生成', icon: 'PictureRounded',
     category: 'image', accent: '#06b6d4',
-    short: '生成 + 解析二维码,可导出 PNG/SVG',
-    keywords: ['二维码', 'qrcode', '生成', '解析', '解码', '扫描', 'qr', '二维码图片'],
-    desc: '生成与解析二合一:可按草料常见参数设置容错率、尺寸、码边距、配色与中心 Logo,导出 PNG/SVG;也可拖入图片本地解析二维码内容。',
+    short: '批量生成 / 美化 / 解析二维码,导出 PNG/SVG/ZIP',
+    keywords: ['二维码', 'qrcode', '生成', '解析', '解码', '扫描', '批量', '名片', 'wifi', 'qr', '二维码图片'],
+    desc: '本地生成、解析与批量打包二维码;支持网址、文本、电话、短信、邮件、WiFi、名片、位置与日程模板,可设置容错率、尺寸、边距、配色和中心 Logo,导出 PNG/SVG/ZIP。',
   },
   {
     key: 'id-photo', path: '/id-photo', name: '证件照制作', icon: 'Camera',

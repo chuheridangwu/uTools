@@ -3,11 +3,11 @@
  * 二维码工具(生成 + 解析)
  * 生成:本地绘制二维码到 canvas,对齐草料(cli.im)常用参数——
  *   码制(QR)、容错率 L/M/Q/H、尺寸、码边距(个色块)、前景/背景色、中心 Logo 与大小;
- *   可下载 PNG / SVG。
+ *   支持 PNG / SVG / 批量 ZIP 导出。
  * 解析:jsQR 本地解码图片中的二维码,不上传。
  * 全部在浏览器本地完成。
  */
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { UploadFile } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Delete, Picture } from '@element-plus/icons-vue'
@@ -16,6 +16,7 @@ import jsQR from 'jsqr'
 import ToolPage from '@/components/ToolPage.vue'
 import { copyText, downloadBlob } from '@/utils/common'
 import { loadImage } from '@/utils/image'
+import { buildZipAsync, type ZipEntry } from '@/utils/zip'
 
 type Level = 'L' | 'M' | 'Q' | 'H'
 
@@ -35,9 +36,12 @@ const logoUrl = ref('')
 const logoImg = shallowRef<HTMLImageElement | null>(null)
 const logoPercent = ref(22)
 const generated = ref(false)
+const generationError = ref('')
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const fileRef = ref<HTMLInputElement | null>(null)
+let renderSequence = 0
+let renderTimer = 0
 
 const levelLabel: Record<Level, string> = {
   L: 'L 7%',
@@ -46,14 +50,17 @@ const levelLabel: Record<Level, string> = {
   H: 'H 30%',
 }
 
-/** 常用内容模板(对齐草料的文本/网址/电话/短信/邮件/WiFi) */
+/** 常用内容模板:文本/网址/电话/短信/邮件/WiFi/vCard/位置/日程 */
 const TPL: Record<string, string> = {
   text: '在这里输入任意文本',
   url: 'https://example.com',
   tel: 'tel:13800138000',
   sms: 'SMSTO:13800138000:你好',
-  mailto: 'mailto:someone@example.com',
+  mailto: 'mailto:someone@example.com?subject=主题&body=邮件内容',
   wifi: 'WIFI:T:WPA;S:WiFi名称;P:密码;;',
+  vcard: 'BEGIN:VCARD\nVERSION:3.0\nN:张;三;;;\nFN:张三\nTEL:13800138000\nEMAIL:someone@example.com\nEND:VCARD',
+  location: 'geo:31.2304,121.4737',
+  event: 'BEGIN:VEVENT\nSUMMARY:活动名称\nDTSTART:20270101T090000\nDTEND:20270101T170000\nLOCATION:活动地点\nEND:VEVENT',
 }
 const tplKind = ref('url')
 
@@ -118,33 +125,47 @@ function drawLogo(c: HTMLCanvasElement) {
   ctx.restore()
 }
 
-/** 生成(点击按钮或首次进入时调用) */
+/** 根据当前参数生成预览;用序号忽略并发时已过期的绘制结果 */
 async function generate() {
   const c = canvasRef.value
   if (!c) return
+  const sequence = ++renderSequence
   const value = text.value.trim()
   if (!value) {
-    ElMessage.warning('请先输入二维码内容')
+    generated.value = false
+    generationError.value = ''
     return
   }
-  if (logoImg.value && (level.value === 'L' || level.value === 'M')) {
-    // 中间有图片时提高容错,避免遮挡导致识别失败
-    level.value = 'H'
-  }
+  generationError.value = ''
   try {
-    await QRCode.toCanvas(c, value, {
+    const preview = document.createElement('canvas')
+    await QRCode.toCanvas(preview, value, {
       width: size.value,
       margin: margin.value,
-      errorCorrectionLevel: level.value,
+      errorCorrectionLevel: logoImg.value ? 'H' : level.value,
       color: { dark: fg.value, light: bg.value },
     })
+    if (sequence !== renderSequence) return
+    if (!c.getContext('2d')) throw new Error('浏览器无法创建 Canvas 绘图上下文')
+    c.width = preview.width
+    c.height = preview.height
+    c.getContext('2d')?.drawImage(preview, 0, 0)
     drawLogo(c)
     generated.value = true
   } catch (e) {
+    if (sequence !== renderSequence) return
     generated.value = false
-    ElMessage.error(`生成失败: ${(e as Error).message}`)
+    generationError.value = `生成失败：${(e as Error).message}`
   }
 }
+
+function scheduleGenerate() {
+  renderSequence++
+  window.clearTimeout(renderTimer)
+  renderTimer = window.setTimeout(() => void generate(), 80)
+}
+
+watch([text, size, margin, level, fg, bg, logoPercent, logoImg], scheduleGenerate)
 
 /** 选择中心图片 */
 function pickLogo() {
@@ -173,8 +194,7 @@ function onLogoChange(e: Event) {
       logoUrl.value = url
       logoImg.value = img
       if (level.value === 'L' || level.value === 'M') level.value = 'H'
-      ElMessage.success('已添加中心图片,可点击「生成二维码」查看效果')
-      if (generated.value) void generate()
+      ElMessage.success('已添加中心图片，预览已更新')
     }
     img.onerror = () => ElMessage.error('图片解析失败,请换一张试试')
     img.src = url
@@ -185,7 +205,7 @@ function onLogoChange(e: Event) {
 function removeLogo() {
   logoUrl.value = ''
   logoImg.value = null
-  if (generated.value) void generate()
+  void generate()
 }
 
 /** 下载 PNG(始终按当前设置重新生成,避免导出旧图) */
@@ -202,7 +222,7 @@ async function downloadPng() {
   }, 'image/png')
 }
 
-/** 下载 SVG(矢量,适合印刷;只含二维码本身,不含中心图片) */
+/** 下载 SVG(矢量,适合印刷;支持将中心图片嵌入 SVG) */
 async function downloadSvg() {
   const value = text.value.trim()
   if (!value) {
@@ -210,17 +230,94 @@ async function downloadSvg() {
     return
   }
   try {
-    const svg = await QRCode.toString(value, {
+    let svg = await QRCode.toString(value, {
       type: 'svg',
       width: size.value,
       margin: margin.value,
-      errorCorrectionLevel: level.value,
+      errorCorrectionLevel: logoImg.value ? 'H' : level.value,
       color: { dark: fg.value, light: bg.value },
     })
+    if (logoUrl.value) {
+      const viewBox = svg.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/i)
+      if (viewBox) {
+        const width = Number(viewBox[1])
+        const height = Number(viewBox[2])
+        const box = Math.min(width, height) * (logoPercent.value / 100)
+        const pad = box * 0.14
+        const x = (width - box) / 2
+        const y = (height - box) / 2
+        const radius = box * 0.16
+        const overlay = `<rect x="${x - pad}" y="${y - pad}" width="${box + pad * 2}" height="${box + pad * 2}" rx="${radius}" fill="${bg.value}"/><image href="${logoUrl.value}" x="${x}" y="${y}" width="${box}" height="${box}" preserveAspectRatio="xMidYMid meet"/>`
+        svg = svg.replace('</svg>', `${overlay}</svg>`)
+      }
+    }
     downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `qrcode-${Date.now()}.svg`)
-    if (logoUrl.value) ElMessage.info('SVG 不含中心图片;需要带 Logo 请下载 PNG')
   } catch (e) {
     ElMessage.error(`导出失败: ${(e as Error).message}`)
+  }
+}
+
+/* ---------------------------- 批量生成 ---------------------------- */
+const batchText = ref('https://example.com/page/1\nhttps://example.com/page/2\nhttps://example.com/page/3')
+const batchBusy = ref(false)
+const batchProgress = ref('')
+const batchContents = computed(() => batchText.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
+
+function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PNG 图片导出失败')), 'image/png')
+  })
+}
+
+async function downloadBatchZip() {
+  const contents = batchContents.value
+  if (!contents.length) {
+    ElMessage.warning('请至少输入一条内容，每行生成一个二维码')
+    return
+  }
+  if (contents.length > 100) {
+    ElMessage.warning('单次最多生成 100 个二维码，请分批处理')
+    return
+  }
+  if (contents.some((value) => value.length > 2000)) {
+    ElMessage.warning('单条内容请控制在 2000 个字符以内')
+    return
+  }
+
+  batchBusy.value = true
+  const entries: ZipEntry[] = []
+  try {
+    const canvas = document.createElement('canvas')
+    const outputSize = Math.min(size.value, 512)
+    for (let i = 0; i < contents.length; i++) {
+      await QRCode.toCanvas(canvas, contents[i], {
+        width: outputSize,
+        margin: margin.value,
+        errorCorrectionLevel: logoImg.value ? 'H' : level.value,
+        color: { dark: fg.value, light: bg.value },
+      })
+      drawLogo(canvas)
+      const blob = await canvasToBlob(canvas)
+      entries.push({ name: `qrcode-${String(i + 1).padStart(3, '0')}.png`, data: new Uint8Array(await blob.arrayBuffer()) })
+      batchProgress.value = `正在生成二维码 ${i + 1} / ${contents.length}`
+      if (i % 3 === 2) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    }
+    const csvEscape = (value: string) => `"${value.replace(/"/g, '""')}"`
+    const manifest = ['序号,文件名,二维码内容', ...contents.map((value, i) =>
+      `${i + 1},${csvEscape(`qrcode-${String(i + 1).padStart(3, '0')}.png`)},${csvEscape(value)}`,
+    )].join('\r\n')
+    entries.push({ name: '二维码清单.csv', data: new TextEncoder().encode(`\ufeff${manifest}`) })
+    batchProgress.value = '正在打包 ZIP…'
+    const zip = await buildZipAsync(entries, (done, total) => {
+      batchProgress.value = `正在打包 ${done} / ${total}`
+    })
+    downloadBlob(zip, `qrcodes-${contents.length}-${Date.now()}.zip`)
+    ElMessage.success(`已打包 ${contents.length} 个二维码及清单`)
+  } catch (e) {
+    ElMessage.error(`批量生成失败: ${(e as Error).message}`)
+  } finally {
+    batchBusy.value = false
+    batchProgress.value = ''
   }
 }
 
@@ -236,7 +333,6 @@ function reset() {
   logoUrl.value = ''
   logoImg.value = null
   logoPercent.value = 22
-  generated.value = false
   void generate()
 }
 
@@ -282,6 +378,20 @@ const onUploadChange = (f: UploadFile) => void onDecodeFile(f.raw as File)
 
 const decodeIsUrl = computed(() => /^https?:\/\//i.test(decodeResult.value.trim()))
 
+function hexLuminance(hex: string): number {
+  const normalized = hex.replace('#', '')
+  if (!/^[\da-f]{6}$/i.test(normalized)) return 0
+  const channels = [0, 2, 4].map((i) => parseInt(normalized.slice(i, i + 2), 16) / 255)
+  const linear = channels.map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+}
+
+const lowContrast = computed(() => {
+  const light = Math.max(hexLuminance(fg.value), hexLuminance(bg.value))
+  const dark = Math.min(hexLuminance(fg.value), hexLuminance(bg.value))
+  return (light + 0.05) / (dark + 0.05) < 4.5
+})
+
 function copyResult() {
   if (!decodeResult.value) return
   copyText(decodeResult.value)
@@ -300,20 +410,21 @@ function openResult() {
 onMounted(() => {
   void generate()
 })
+
+onBeforeUnmount(() => window.clearTimeout(renderTimer))
 </script>
 
 <template>
   <ToolPage>
     <template #title>二维码生成</template>
     <template #desc>
-      生成与解析二合一:参数对齐草料(容错率 / 尺寸 / 边距 / 配色 / 中心 Logo),支持导出 PNG、SVG;
-      解析用 jsQR 在本机完成,图片不上传。
+      本地生成、批量打包与解析二维码;支持常见内容模板、颜色 / Logo 美化及 PNG / SVG / ZIP 导出,图片不上传。
     </template>
 
     <el-tabs v-model="tab" class="qr-tabs">
       <el-tab-pane label="生成二维码" name="generate">
         <el-row :gutter="16">
-          <el-col :span="10">
+          <el-col :span="10" :xs="24" :sm="10">
             <el-card shadow="never">
               <template #header>参数</template>
               <div class="form">
@@ -325,6 +436,9 @@ onMounted(() => {
                   <el-radio-button value="sms">短信</el-radio-button>
                   <el-radio-button value="mailto">邮件</el-radio-button>
                   <el-radio-button value="wifi">WiFi</el-radio-button>
+                  <el-radio-button value="vcard">名片</el-radio-button>
+                  <el-radio-button value="location">位置</el-radio-button>
+                  <el-radio-button value="event">日程</el-radio-button>
                 </el-radio-group>
 
                 <div class="lab">内容(链接 / 文本)</div>
@@ -369,6 +483,13 @@ onMounted(() => {
                   <el-color-picker v-model="bg" size="small" />
                   <el-button size="small" text @click="() => { fg = '#111111'; bg = '#ffffff' }">黑白</el-button>
                 </div>
+                <el-alert
+                  v-if="lowContrast"
+                  class="contrast-alert"
+                  type="warning"
+                  :closable="false"
+                  title="前景与背景对比度偏低，部分扫码器可能无法识别；建议使用深色码点和浅色背景。"
+                />
 
                 <div class="lab">中心图片(可选)</div>
                 <div class="inrow">
@@ -387,22 +508,66 @@ onMounted(() => {
                 </template>
 
                 <div class="acts">
-                  <el-button type="primary" size="small" @click="generate">生成二维码</el-button>
                   <el-button size="small" :disabled="!generated" @click="downloadPng">下载 PNG</el-button>
                   <el-button size="small" :disabled="!text.trim()" @click="downloadSvg">下载 SVG</el-button>
                   <el-button size="small" text @click="reset">重置</el-button>
                 </div>
-                <div class="hint">修改设置后点击「生成二维码」刷新预览;下载会按当前设置重新生成。</div>
+                <div class="hint">预览会随内容和参数自动更新；带 Logo 的 SVG 也会嵌入中心图片。</div>
               </div>
             </el-card>
           </el-col>
 
-          <el-col :span="14">
+          <el-col :span="14" :xs="24" :sm="14">
             <el-card shadow="never">
               <template #header>预览</template>
               <div class="stage">
                 <canvas ref="canvasRef" :class="{ off: !generated }"></canvas>
-                <div v-if="!generated" class="placeholder">点击左侧「生成二维码」开始</div>
+                <div v-if="!generated" class="placeholder">{{ generationError || '输入内容后自动生成预览' }}</div>
+              </div>
+            </el-card>
+          </el-col>
+        </el-row>
+      </el-tab-pane>
+
+      <el-tab-pane label="批量生成" name="batch">
+        <el-row :gutter="16">
+          <el-col :span="14" :xs="24" :sm="14">
+            <el-card shadow="never">
+              <template #header>批量内容</template>
+              <div class="batch-form">
+                <div class="hint">每行一条内容，将按当前二维码配色、边距、容错率和 Logo 设置生成 PNG，并打包下载。完全在本机处理，不会上传。</div>
+                <el-input
+                  v-model="batchText"
+                  type="textarea"
+                  :rows="14"
+                  placeholder="每行输入一条网址或文本"
+                />
+                <div class="batch-footer">
+                  <span>{{ batchContents.length }} / 100 条</span>
+                  <span v-if="batchProgress" class="batch-progress">{{ batchProgress }}</span>
+                </div>
+                <el-button type="primary" :loading="batchBusy" @click="downloadBatchZip">
+                  生成并下载 ZIP
+                </el-button>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :span="10" :xs="24" :sm="10">
+            <el-card shadow="never">
+              <template #header>批量设置</template>
+              <div class="batch-settings">
+                <div class="setting-row"><span>导出尺寸</span><span>{{ Math.min(size, 512) }} × {{ Math.min(size, 512) }} px</span></div>
+                <div class="setting-row"><span>容错率</span><span>{{ logoUrl ? 'H（添加 Logo）' : level }}</span></div>
+                <div class="setting-row"><span>文件格式</span><span>PNG，ZIP 打包</span></div>
+                <div class="setting-row"><span>文件命名</span><span>qrcode-001.png</span></div>
+                <el-alert
+                  v-if="lowContrast"
+                  class="contrast-alert"
+                  type="warning"
+                  :closable="false"
+                  title="当前配色对比度偏低，建议先调整配色。"
+                />
+                <div class="hint">Logo 及其他样式请在「生成二维码」页设置；批量生成会复用这些参数。ZIP 含每条内容对应的 PNG 与 CSV 清单。单次最多 100 条，每条内容最多 2000 字符。</div>
               </div>
             </el-card>
           </el-col>
@@ -424,13 +589,13 @@ onMounted(() => {
         </el-card>
 
         <el-row v-if="decodeResult || decodeCanvasUrl" :gutter="16" class="mt12">
-          <el-col :span="10">
+          <el-col :span="10" :xs="24" :sm="10">
             <el-card shadow="never" :body-style="{ padding: '6px' }">
               <template #header>扫描图</template>
               <img v-if="decodeCanvasUrl" :src="decodeCanvasUrl" class="scan" alt="扫描结果" />
             </el-card>
           </el-col>
-          <el-col :span="14">
+          <el-col :span="14" :xs="24" :sm="14">
             <el-card shadow="never">
               <template #header>
                 <div class="head">
@@ -467,6 +632,13 @@ onMounted(() => {
 .none-tag { font-size: 12px; color: var(--el-text-color-placeholder); }
 .hint { font-size: 11px; color: var(--el-text-color-placeholder); line-height: 1.6; margin-top: 4px; }
 .hint-inline { font-size: 11px; color: var(--el-text-color-placeholder); }
+.contrast-alert { margin-top: 8px; }
+.batch-form { display: flex; flex-direction: column; gap: 12px; }
+.batch-footer { display: flex; justify-content: space-between; color: var(--el-text-color-secondary); font-size: 12px; }
+.batch-progress { color: var(--el-color-primary); }
+.batch-settings { display: flex; flex-direction: column; gap: 12px; }
+.setting-row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.setting-row span:first-child { color: var(--el-text-color-secondary); }
 .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .stage {
   position: relative; display: flex; align-items: center; justify-content: center;

@@ -102,8 +102,19 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 > Element Plus 已改为按需引入(`unplugin-vue-components` + `unplugin-element-plus`),不再有 `vendor-ui`;`manualChunks` 必须保留 `onlyExplicitManualChunks: true`,否则入口会静态引用手动 chunk 里的 CJS helper,把 `vendor-markdown` 拖进首屏(踩过一次)。2026-12-01 起 highlight.js 改为 `src/utils/highlight.ts` 按需注册常用语言,`vendor-markdown` 1.03MB → 197KB。
 >
 > **2026-12-01 最新一次构建复核**:`index` 528.82KB(gzip 171.30KB)、`vendor-core` 419.39KB(gzip 184.76KB),首屏仍约 0.95MB;`OfficeViewer` 因 `xlsx → exceljs` 由 529KB 涨到 **1,134.65KB**(gzip 329.33KB,懒加载,只在打开 Office 预览时下载);`PdfToolkit` 549.64KB、`pdf` 450.84KB、`ImageToPdf` 392.29KB,均为懒加载。
+>
+> **2026-12-11 构建**:`index` 530.39KB(gzip 171.86KB)、`VideoToolkit` 40.26KB(gzip 14.17KB,懒加载,含本地引擎客户端);其余 chunk 与上表基本一致,`npm run verify` 5 项通过。
 
 ### 3.3 最近一次交付
+
+**2026-12-11 视频工具箱增加「本地引擎」(A 方案,大文件)**(`helper/server.mjs` / `src/utils/localVideoEngine.ts` / `views/VideoToolkit.vue`):
+- **背景**:wasm 版 `writeFile` / `readFile` 会把整个视频读进内存,2GB 级文件不可行。新增零依赖 Node 助手,浏览器通过 `http://127.0.0.1:47821` 与它通信,由助手 `spawn` 本机 `ffmpeg` / `ffprobe` 落盘处理;页面不直接执行命令。
+- **任务式 API**:`POST /api/jobs` 建任务 → `PUT /api/jobs/:id/files/:index` 逐个上传 → `POST /api/jobs/:id/run` → `GET /api/jobs/:id` 轮询(解析 ffmpeg `-progress pipe:1 -nostats` 的 `out_time_us`)→ 成品写入系统下载目录(`OUTPUT_DIR` 可改)。支持 `DELETE /api/jobs/:id` 取消(结束 ffmpeg 并清理临时文件)、`GET .../result` 小文件预览、`POST /api/reveal` 打开所在文件夹。
+- **安全**:只监听 `127.0.0.1`;除 `/api/health` 外全部要求 `x-helper-token`(自动生成到 `~/.utools-video-helper/token`,可用 `HELPER_TOKEN` 覆盖);校验 `Host`;`/api/reveal` 限定在 `OUTPUT_DIR` 内。
+- **前端**:启动时探测 `/api/health` + `/api/ping`,顶部状态条显示「已连接 / 待配对 / 浏览器内解码」;令牌存 localStorage,弹窗可重新检测 / 断开;本地可用时转码与拼接自动走助手,401 时提示重新配对;结果 ≤150MB 才取回浏览器预览,大文件只显示路径并提供「打开所在文件夹」。未启动助手自动回退原 wasm 流程。
+- **脚本与文档**:新增 `npm run helper`;`helper/start-mac.command`、`helper/start-windows.bat` 双击启动;`helper/README.md` 记录环境变量、接口与安全边界。Windows 通过 `FFMPEG_PATH` / PATH 查找,Mac 额外写死 Homebrew 与常见路径(Finder 启动不继承 shell PATH)。
+- **验证**(macOS + ffmpeg 9.0.1):curl 与浏览器实测 health、401(缺 / 错令牌)、转码(640×360 → 720p,输出 h264+aac)、2 段不同分辨率拼接(640×360 + 320×240 → 4s 640×360)、运行中取消(23% 时 DELETE 后进程消失、任务 404)、`/api/reveal` 越界拒绝;页面实测本地转码 / 拼接、错误令牌 → 待配对、杀助手后回退 wasm 仍可转码,控制台无 JS 异常;`type-check` 0 错误、`build` / `verify` 通过(VideoToolkit chunk 40.26KB / gzip 14.17KB)。
+- **限制**:助手没有任务队列,同时跑多个大任务会争用 CPU / 磁盘;`copy` 快速转封装仍受源编码能否被 MP4 承载限制;助手需单独安装 / 启动,未启动时大文件仍受 wasm 500MB 限制。
 
 **2026-12-03 二维码工具对标增强**(`src/views/QrcodeTool.vue` / `src/config/tools.ts`):
 - 对标草料二维码、QRCode Monkey、Canva 的公开功能说明;现有工具已覆盖静态码、Logo、颜色、PNG/SVG 与单图解析,补齐更适合纯本地工具箱的批量生成与常见编码模板。
@@ -314,7 +325,7 @@ scripts/gen-icons.mjs            # PWA 图标生成(零依赖)
 
 **窗口**:应用以浮层窗口打开,可最大化(双击标题栏 / 绿灯 / 右上角按钮,按应用记忆状态)、可关闭,加载态占位;路由工具与桌面应用共用 `AppIcon`。工作区 / 画布 / 阅读类应用(见 `appCatalog.ts` 的 `FULLSCREEN_APPS`,共 16 个)以**独立路径二级页**打开:桌面模式下 `App.vue` 命中路径即渲染 `<router-view>` 全屏页(左上角浮动返回),浏览器返回回来源页;其余应用保持 1100px 圆角浮层。
 
-**112 个应用**:覆盖效率 / 开发 / 设计 / 生活 / 文本 / 图片(含 PDF 转图片、证件照制作)/ 视频(转码、拼接与格式对比)/ 数据文件(含 Office 文档预览、PDF 工具箱)/ 局域网九类。
+**112 个应用**:覆盖效率 / 开发 / 设计 / 生活 / 文本 / 图片(含 PDF 转图片、证件照制作)/ 视频(转码、拼接、格式对比,可选本机 ffmpeg 助手处理 GB 级文件)/ 数据文件(含 Office 文档预览、PDF 工具箱)/ 局域网九类。
 
 > **长图拼接(`/image-stitch`)已升级为完整「布局拼图」**:135 个布局模板 + 14 种画布比例 + 边框/间距/圆角/背景/水印 + 高清 JPG/PNG 导出 + 剪贴板,同时保留竖向/横向长图模式。详见 3.3。
 >
@@ -765,7 +776,7 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **修复**:SQL 建表在样例自带 `id` 时原来会再注入一列自增 `id`,生成重复列名;现检测到已有 `id`(大小写不敏感)就跳过注入。
 - **验证**:`type-check` 0 错误、`build` 通过;dev server 浏览器实测 JSONPath 的索引 / 通配 / 缺失 / 非法路径、URL 引号注入不产生 DOM、种子复现与跨格式 UUID 一致、CSV / SQL 下载内容正确(21 行 CSV、20 条 INSERT)、TS 合并字段与可选标记、JSON Schema `required` / `additionalProperties`、三方言建表语句,控制台 0 error。
 
-### 2026-12-11 · 视频工具箱(转码 / 拼接 / 格式对比)
+### 2026-12-11 · 视频工具箱(转码 / 拼接 / 格式对比 + 本地引擎)
 
 - **新增独立工具页** `views/VideoToolkit.vue`(路由 `/video-toolkit`,分类「视频工具」,`isNew`):三个 Tab —— ①任意常见格式转 MP4(H.264 + AAC),支持「快速转封装 `-c copy`」与「重新编码 `libx264 CRF`」,可选分辨率 / 质量档位 / 音频处理,并给出按码率估算的输出体积与格式对比表;②多段视频按顺序拼接,参数一致时走 concat demuxer 不重编码,否则用 `concat` filter 统一分辨率(等比缩放 + 补边)、帧率、SAR,缺音轨的片段用 `anullsrc` 补静音;③格式 / 码率速查表(容器 ≠ 编码)。
 - **依赖与体积**:引入 `@ffmpeg/ffmpeg@0.12.15`;`@ffmpeg/core` 因 wasm 约 31MB 超过 Cloudflare Pages 单文件 25MiB 上限,**不打包进 dist**,运行时优先从 jsDelivr、失败降级 unpkg 下载 ESM 核心,写入 Cache Storage(`utools-ffmpeg-core-v1`)复用;单线程核心不需要 `SharedArrayBuffer` / COOP-COEP。
@@ -773,6 +784,8 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **进度**:接入 `useTaskProgress()`,核心下载按字节、转码 / 拼接按 ffmpeg `progress` 事件推进;取消时 `terminate()` 并清空实例,下一次操作重新加载(核心已缓存,秒开)。
 - **验证**:`type-check` 0 错误、`build` 通过;dev 与 `vite preview`(生产产物)均实测:MP4 重新编码、FLV 快速转封装、AVI(mpeg4+mp3)重新编码、2 段同参数快速拼接、2 段不同分辨率自动重编码、含无音轨片段的补静音拼接,输出均可播放且时长 / 分辨率正确,控制台 0 error;商店分类实测「全部 112 · … · 视频工具 1」。
 - **已知限制**:纯前端单线程,大文件(>500MB)可能内存不足,界面已有提示;`-c copy` 仅适用于源编码能被 MP4 承载的情况(界面注明)。
+- **本地引擎(A 方案,2026-12-11 补充)**:新增 `helper/server.mjs`(零依赖 Node,监听 `127.0.0.1:47821`)与 `src/utils/localVideoEngine.ts`。页面探测 `/api/health` 并用 `x-helper-token` 调 `/api/ping`;本地可用时转码 / 拼接改为「建任务 → 上传 → run → 轮询 → 成品落盘」,由助手调用系统 ffmpeg,绕开 wasm 的整块内存读写,目标支持 GB 级文件;成品保存到系统下载目录(≤150MB 才取回预览),支持取消与「打开所在文件夹」。令牌自动生成到 `~/.utools-video-helper/token`(可用 `HELPER_TOKEN` 覆盖),`/api/reveal` 只允许输出目录内文件,Host 头校验降低 DNS rebinding 风险。新增 `npm run helper`、mac / Windows 双击启动脚本与 `helper/README.md`;未启动助手时自动回退原 wasm 模式。
+- **本地引擎实测**(macOS + ffmpeg 9.0.1):缺 / 错令牌 401、640×360 → 720p 转码、640×360 + 320×240 拼接 4s、运行到 23% 时 DELETE 取消且 ffmpeg 进程消失、`/api/reveal` 越界拒绝;浏览器实测本地转码 / 拼接、错误令牌提示待配对、杀助手后 wasm 回退转码正常;`type-check` 0 错误、`build` / `verify` 通过。
 
 ---
 

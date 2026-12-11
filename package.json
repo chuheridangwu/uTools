@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "build:vite": "vite build",
     "preview": "vite preview",
+    "helper": "node helper/server.mjs",
     "type-check": "vue-tsc --noEmit",
     "verify": "npm run build && node scripts/verify-dist.mjs",
     "icons": "node scripts/gen-icons.mjs"

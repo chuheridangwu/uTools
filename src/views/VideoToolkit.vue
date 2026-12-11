@@ -11,13 +11,30 @@
  *  - 单线程版本,不需要 COOP/COEP(不启用 SharedArrayBuffer);
  *  - 纯本地处理,文件不上传;大文件(>500MB)在浏览器里很可能内存不足。
  */
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ArrowDown, ArrowUp, Delete, Download, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Connection, Delete, Download, FolderOpened, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import { baseName, downloadBlob, formatSize } from '@/utils/common'
 import { useTaskProgress } from '@/utils/taskProgress'
+import {
+  HelperAuthError,
+  cancelLocalJob,
+  clearHelperToken,
+  createLocalJob,
+  detectLocalEngine,
+  fetchLocalResult,
+  getHelperToken,
+  pingLocalEngine,
+  revealLocalFile,
+  runLocalJob,
+  setHelperToken,
+  uploadLocalInput,
+  uploadLocalInputs,
+  waitForLocalJob,
+} from '@/utils/localVideoEngine'
+import type { LocalEngineHealth, LocalJob } from '@/utils/localVideoEngine'
 
 type FFmpegInstance = import('@ffmpeg/ffmpeg').FFmpeg
 
@@ -38,12 +55,28 @@ let cancelRequested = false
 const outputUrl = ref('')
 const outputBlob = ref<Blob | null>(null)
 const outputName = ref('')
+const outputPath = ref('')
+const outputSize = ref(0)
+
+/* 本地引擎（A 方案） */
+type LocalEngineState = 'checking' | 'ready' | 'need-token' | 'offline'
+const localEngine = ref<LocalEngineState>('checking')
+const localHealth = ref<LocalEngineHealth | null>(null)
+const helperDialog = ref(false)
+const helperToken = ref('')
+const helperTesting = ref(false)
+const activeJobId = ref('')
+let localAbort: AbortController | null = null
+
+const useLocalEngine = computed(() => localEngine.value === 'ready')
 
 function resetOutput() {
   if (outputUrl.value) URL.revokeObjectURL(outputUrl.value)
   outputUrl.value = ''
   outputBlob.value = null
   outputName.value = ''
+  outputPath.value = ''
+  outputSize.value = 0
 }
 
 function setOutput(blob: Blob, name: string) {
@@ -55,6 +88,122 @@ function setOutput(blob: Blob, name: string) {
 
 function saveOutput() {
   if (outputBlob.value && outputName.value) downloadBlob(outputBlob.value, outputName.value)
+  else if (outputPath.value) void openOutputFolder()
+}
+
+async function openOutputFolder() {
+  if (!outputPath.value) return
+  try {
+    await revealLocalFile(outputPath.value)
+  } catch (err) {
+    ElMessage.error((err as Error).message || '无法打开输出目录')
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 本地引擎连接状态
+ * ------------------------------------------------------------------ */
+async function checkLocalEngine(notify = false) {
+  localEngine.value = 'checking'
+  const health = await detectLocalEngine()
+  localHealth.value = health
+  if (!health) {
+    localEngine.value = 'offline'
+    if (notify) ElMessage.warning('未检测到本地引擎，请先运行 npm run helper')
+    return
+  }
+  if (!health.ffmpeg || !health.ffprobe) {
+    localEngine.value = 'offline'
+    if (notify) ElMessage.warning('本地引擎缺少 ffmpeg / ffprobe，请检查安装')
+    return
+  }
+  if (!getHelperToken()) {
+    localEngine.value = 'need-token'
+    return
+  }
+  const ok = await pingLocalEngine()
+  localEngine.value = ok ? 'ready' : 'need-token'
+}
+
+function openHelperDialog() {
+  helperToken.value = getHelperToken()
+  helperDialog.value = true
+}
+
+async function connectHelper() {
+  helperTesting.value = true
+  try {
+    setHelperToken(helperToken.value)
+    const health = await detectLocalEngine()
+    localHealth.value = health
+    if (!health) {
+      localEngine.value = 'offline'
+      ElMessage.error('没有检测到本地引擎，请先运行 npm run helper')
+      return
+    }
+    const ok = await pingLocalEngine()
+    if (ok) {
+      localEngine.value = 'ready'
+      helperDialog.value = false
+      ElMessage.success('本地引擎已连接')
+    } else {
+      localEngine.value = 'need-token'
+      ElMessage.error('令牌不正确，请查看助手启动时打印的令牌')
+    }
+  } finally {
+    helperTesting.value = false
+  }
+}
+
+function disconnectHelper() {
+  clearHelperToken()
+  helperToken.value = ''
+  localEngine.value = 'need-token'
+  ElMessage.info('已断开本地引擎，将使用浏览器内解码')
+}
+
+function handleLocalError(err: unknown) {
+  if (cancelRequested) return
+  if (err instanceof HelperAuthError) {
+    localEngine.value = 'need-token'
+    helperToken.value = getHelperToken()
+    helperDialog.value = true
+    errorMsg.value = '本地引擎需要配对令牌'
+  } else {
+    errorMsg.value = (err as Error)?.message || '本地处理失败'
+  }
+  if (errorMsg.value) ElMessage.error(errorMsg.value)
+}
+
+/** 本地任务完成后：小文件取回预览，大文件只给路径，避免把 2GB 读进浏览器 */
+async function applyLocalResult(job: LocalJob) {
+  const result = job.result
+  if (!result) throw new Error('本地引擎没有返回结果')
+  progress.value = 100
+  outputName.value = result.name
+  outputPath.value = result.path
+  outputSize.value = result.size
+  if (result.size <= 150 * 1024 * 1024) {
+    const blob = await fetchLocalResult(job.id)
+    outputBlob.value = blob
+    if (outputUrl.value) URL.revokeObjectURL(outputUrl.value)
+    outputUrl.value = URL.createObjectURL(blob)
+  }
+  if (job.kind === 'transcode' && job.probe) {
+    sourceMeta.value = {
+      duration: job.probe.duration || sourceMeta.value?.duration || 0,
+      width: job.probe.width || sourceMeta.value?.width || 0,
+      height: job.probe.height || sourceMeta.value?.height || 0,
+    }
+    sourceInfo.value = [
+      job.probe.videoCodec || '未知编码',
+      job.probe.width && job.probe.height ? `${job.probe.width}×${job.probe.height}` : '',
+      job.probe.fps ? `${job.probe.fps.toFixed(2)} fps` : '',
+      job.probe.hasAudio ? `音频 ${job.probe.audioCodec || '未知'}` : '无音轨',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
 }
 
 /* ====================================================================== *
@@ -219,6 +368,12 @@ async function ensureFFmpeg(): Promise<FFmpegInstance> {
 
 async function cancelWork() {
   cancelRequested = true
+  if (activeJobId.value) {
+    await cancelLocalJob(activeJobId.value)
+    activeJobId.value = ''
+  }
+  localAbort?.abort()
+  localAbort = null
   const ff = ffmpegRef.value
   if (ff) {
     try {
@@ -455,6 +610,71 @@ function buildVideoFilter(info: ProbeInfo): string[] {
   return ['-vf', `scale=-2:${target}`]
 }
 
+/* ------------------------------------------------------------------ *
+ * 一（本地引擎）:转码为 MP4
+ * ------------------------------------------------------------------ */
+async function startTranscodeLocal(file: File) {
+  busy.value = true
+  busyKind.value = 'transcode'
+  cancelRequested = false
+  errorMsg.value = ''
+  resetOutput()
+  progress.value = 0
+  stage.value = '连接本地引擎…'
+  task.begin('正在转码为 MP4（本地 ffmpeg）', true)
+
+  localAbort = new AbortController()
+  const signal = localAbort.signal
+  try {
+    const id = await createLocalJob(
+      {
+        kind: 'transcode',
+        transcode: {
+          mode: outMode.value,
+          resolution: resolution.value,
+          quality: quality.value,
+          audio: audioMode.value,
+        },
+      },
+      signal,
+    )
+    activeJobId.value = id
+
+    stage.value = '把文件交给本机 ffmpeg…'
+    task.setDetail(stage.value)
+    await uploadLocalInput(id, 0, file, signal)
+
+    stage.value = outMode.value === 'copy' ? '正在转封装…' : '正在重新编码（较慢）…'
+    task.setDetail(stage.value)
+    await runLocalJob(id, signal)
+
+    const job = await waitForLocalJob(
+      id,
+      (next) => {
+        progress.value = next.progress
+        if (next.message) stage.value = next.message
+        task.update(next.progress, 100, next.message || stage.value)
+      },
+      signal,
+    )
+    await applyLocalResult(job)
+    if (job.result && job.result.size > 150 * 1024 * 1024) {
+      ElMessage.success(`已保存到 ${job.result.path}`)
+    } else {
+      ElMessage.success(`本地转码完成：${formatSize(job.result?.size || 0)}`)
+    }
+  } catch (err) {
+    handleLocalError(err)
+  } finally {
+    activeJobId.value = ''
+    localAbort = null
+    busy.value = false
+    busyKind.value = ''
+    task.finish()
+    if (!cancelRequested) stage.value = errorMsg.value ? '转码失败' : '完成'
+  }
+}
+
 async function startTranscode() {
   const file = sourceFile.value
   if (!file) {
@@ -462,8 +682,14 @@ async function startTranscode() {
     return
   }
   if (busy.value) return
+  if (localEngine.value === 'checking') await checkLocalEngine()
+  if (useLocalEngine.value) {
+    await startTranscodeLocal(file)
+    return
+  }
   if (file.size > 500 * 1024 * 1024) {
-    ElMessage.warning('文件超过 500MB，浏览器内存可能不足，建议先压缩或分段处理')
+    ElMessage.error('文件超过 500MB，浏览器内解码容易内存不足。请先运行 npm run helper 并连接本地引擎。')
+    return
   }
 
   busy.value = true
@@ -678,12 +904,94 @@ function buildConcatFilter(items: ConcatItem[], w: number, h: number, fps: numbe
   return parts.join(';')
 }
 
+/* ------------------------------------------------------------------ *
+ * 二（本地引擎）:多段拼接
+ * ------------------------------------------------------------------ */
+async function startConcatLocal(items: ConcatItem[]) {
+  busy.value = true
+  busyKind.value = 'concat'
+  cancelRequested = false
+  errorMsg.value = ''
+  resetOutput()
+  progress.value = 0
+  stage.value = '连接本地引擎…'
+  task.begin('正在拼接视频（本地 ffmpeg）', true)
+
+  localAbort = new AbortController()
+  const signal = localAbort.signal
+  try {
+    const id = await createLocalJob(
+      {
+        kind: 'concat',
+        concat: {
+          mode: concatMode.value,
+          target: concatTarget.value,
+          quality: concatQuality.value,
+        },
+      },
+      signal,
+    )
+    activeJobId.value = id
+
+    stage.value = '把片段交给本机 ffmpeg…'
+    task.setDetail(stage.value)
+    await uploadLocalInputs(
+      id,
+      items.map((it) => it.file),
+      (index, total) => {
+        stage.value = `上传片段 ${Math.min(index + 1, total)} / ${total}…`
+        task.setDetail(stage.value)
+      },
+      signal,
+    )
+
+    stage.value = '正在读取片段信息…'
+    task.setDetail(stage.value)
+    await runLocalJob(id, signal)
+
+    const job = await waitForLocalJob(
+      id,
+      (next) => {
+        progress.value = next.progress
+        if (next.message) stage.value = next.message
+        task.update(next.progress, 100, next.message || stage.value)
+      },
+      signal,
+    )
+    await applyLocalResult(job)
+    if (job.result && job.result.size > 150 * 1024 * 1024) {
+      ElMessage.success(`已保存到 ${job.result.path}`)
+    } else {
+      ElMessage.success(`已拼接 ${items.length} 段：${formatSize(job.result?.size || 0)}`)
+    }
+  } catch (err) {
+    handleLocalError(err)
+  } finally {
+    activeJobId.value = ''
+    localAbort = null
+    busy.value = false
+    busyKind.value = ''
+    task.finish()
+    if (!cancelRequested) stage.value = errorMsg.value ? '拼接失败' : '完成'
+  }
+}
+
 async function startConcat() {
   if (concatItems.value.length < 2) {
     ElMessage.warning('至少选择 2 个视频片段才能拼接')
     return
   }
   if (busy.value) return
+  if (localEngine.value === 'checking') await checkLocalEngine()
+  if (useLocalEngine.value) {
+    await startConcatLocal(concatItems.value.slice())
+    return
+  }
+  const totalSize = concatItems.value.reduce((sum, it) => sum + it.file.size, 0)
+  if (totalSize > 500 * 1024 * 1024) {
+    ElMessage.error('片段总大小超过 500MB，浏览器内解码容易内存不足。请先运行 npm run helper 并连接本地引擎。')
+    return
+  }
 
   busy.value = true
   busyKind.value = 'concat'
@@ -792,8 +1100,14 @@ async function startConcat() {
 /* ====================================================================== *
  * 生命周期
  * ====================================================================== */
+onMounted(() => {
+  void checkLocalEngine()
+})
+
 onBeforeUnmount(() => {
   resetOutput()
+  localAbort?.abort()
+  if (activeJobId.value) void cancelLocalJob(activeJobId.value)
   const ff = ffmpegRef.value
   if (ff) {
     try {
@@ -812,6 +1126,35 @@ onBeforeUnmount(() => {
       纯浏览器本地处理视频:转码为 MP4、多段拼接,并给出各格式的体积与清晰度对比。首次使用需下载约 31MB
       的 ffmpeg 解码核心(之后会缓存),文件不会上传。
     </template>
+
+    <div class="engine-bar" :class="`engine-${localEngine}`">
+      <el-icon class="engine-icon"><Connection /></el-icon>
+      <div class="flex1 min0">
+        <div class="engine-title">
+          <b v-if="localEngine === 'ready'">本地引擎已连接</b>
+          <b v-else-if="localEngine === 'need-token'">本地引擎待配对</b>
+          <b v-else-if="localEngine === 'checking'">正在检测本地引擎…</b>
+          <b v-else>浏览器内解码模式</b>
+          <el-tag v-if="localEngine === 'ready'" size="small" type="success" effect="plain">本机 ffmpeg</el-tag>
+          <el-tag v-else-if="localEngine === 'offline'" size="small" effect="plain">≤ 500MB</el-tag>
+        </div>
+        <div class="muted small engine-desc">
+          <template v-if="localEngine === 'ready'">
+            文件只在本机流转，成品保存到系统下载目录；适合 500MB ~ 数 GB 的视频。
+          </template>
+          <template v-else-if="localEngine === 'need-token'">
+            检测到本地助手，粘贴启动时打印的配对令牌即可启用。
+          </template>
+          <template v-else-if="localEngine === 'checking'">正在连接 127.0.0.1:47821…</template>
+          <template v-else>
+            未检测到本地助手。大文件请运行 <code>npm run helper</code>，或继续使用浏览器内解码（≤ 500MB）。
+          </template>
+        </div>
+      </div>
+      <el-button size="small" @click="openHelperDialog">
+        {{ localEngine === 'ready' ? '本地引擎设置' : '连接本地引擎' }}
+      </el-button>
+    </div>
 
     <el-tabs v-model="activeTab" class="vt-tabs">
       <!-- ============================ 转码 ============================ -->
@@ -906,16 +1249,26 @@ onBeforeUnmount(() => {
               <b>{{ savingsText || '—' }}</b>
             </div>
             <div class="estimate-actions">
-              <el-button v-if="!busy" type="primary" :icon="VideoPlay" :disabled="!sourceFile" @click="startTranscode">开始转码</el-button>
+              <el-button v-if="!busy" type="primary" :icon="VideoPlay" :disabled="!sourceFile" @click="startTranscode">
+                {{ useLocalEngine ? '开始转码（本地 ffmpeg）' : '开始转码' }}
+              </el-button>
               <el-button v-else type="danger" plain @click="cancelWork">取消</el-button>
               <el-button v-if="outputBlob" :icon="Download" @click="saveOutput">下载 MP4</el-button>
+              <el-button v-if="outputPath" :icon="FolderOpened" @click="openOutputFolder">打开所在文件夹</el-button>
             </div>
           </div>
 
           <div v-if="busy || stage || errorMsg" class="status">
             <el-progress :percentage="progress" :stroke-width="6" :status="errorMsg ? 'exception' : progress >= 100 ? 'success' : ''" />
             <div class="status-text" :class="{ err: errorMsg }">{{ errorMsg || stage }}</div>
-            <div v-if="busy" class="muted small">大文件在浏览器里会比较慢，可随时取消。</div>
+            <div v-if="busy" class="muted small">
+              {{ useLocalEngine ? '本地 ffmpeg 正在处理，可随时取消。' : '大文件在浏览器里会比较慢，可随时取消。' }}
+            </div>
+          </div>
+
+          <div v-if="outputPath" class="result-path">
+            <span class="muted small">已保存（{{ formatSize(outputSize) }}）</span>
+            <span class="mono">{{ outputPath }}</span>
           </div>
 
           <video v-if="outputUrl" class="preview" :src="outputUrl" controls playsinline />
@@ -1019,14 +1372,22 @@ onBeforeUnmount(() => {
           </template>
 
           <div class="concat-actions">
-            <el-button v-if="!busy" type="primary" :icon="VideoCamera" :disabled="concatItems.length < 2" @click="startConcat">开始拼接</el-button>
+            <el-button v-if="!busy" type="primary" :icon="VideoCamera" :disabled="concatItems.length < 2" @click="startConcat">
+              {{ useLocalEngine ? '开始拼接（本地 ffmpeg）' : '开始拼接' }}
+            </el-button>
             <el-button v-else type="danger" plain @click="cancelWork">取消</el-button>
             <el-button v-if="outputBlob" :icon="Download" @click="saveOutput">下载 MP4</el-button>
+            <el-button v-if="outputPath" :icon="FolderOpened" @click="openOutputFolder">打开所在文件夹</el-button>
           </div>
 
           <div v-if="busy || stage || errorMsg" class="status">
             <el-progress :percentage="progress" :stroke-width="6" :status="errorMsg ? 'exception' : progress >= 100 ? 'success' : ''" />
             <div class="status-text" :class="{ err: errorMsg }">{{ errorMsg || stage }}</div>
+          </div>
+
+          <div v-if="outputPath" class="result-path">
+            <span class="muted small">已保存（{{ formatSize(outputSize) }}）</span>
+            <span class="mono">{{ outputPath }}</span>
           </div>
 
           <video v-if="outputUrl" class="preview" :src="outputUrl" controls playsinline />
@@ -1087,10 +1448,111 @@ onBeforeUnmount(() => {
     </el-tabs>
 
     <TaskProgress v-bind="task.state" />
+
+    <el-dialog v-model="helperDialog" title="连接本地引擎" width="560px">
+      <div class="helper-help">
+        <p>
+          本地引擎是一个零依赖的 Node 小程序，用你电脑上的 <b>ffmpeg</b> 处理视频，
+          文件不经过互联网，适合 500MB 以上的大文件。
+        </p>
+        <ol>
+          <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>
+          <li>在本项目目录运行 <code>npm run helper</code>，或直接运行 <code>node helper/server.mjs</code>。</li>
+          <li>把终端打印的「配对令牌」粘贴到下面，点「连接」。</li>
+        </ol>
+        <el-input
+          v-model="helperToken"
+          placeholder="粘贴配对令牌"
+          show-password
+          clearable
+          @keydown.enter="connectHelper"
+        />
+        <p v-if="localHealth" class="muted small">
+          已检测到助手 v{{ localHealth.version }} ·
+          {{ localHealth.ffmpeg && localHealth.ffprobe ? 'ffmpeg / ffprobe 正常' : '缺少 ffmpeg 或 ffprobe' }}
+        </p>
+        <p v-else class="muted small">还没有检测到助手，请确认它正在运行。</p>
+        <p class="muted small">成品会保存到系统下载目录（可用 <code>OUTPUT_DIR</code> 环境变量修改）。</p>
+      </div>
+      <template #footer>
+        <el-button @click="checkLocalEngine(true)">重新检测</el-button>
+        <el-button v-if="getHelperToken()" type="danger" plain @click="disconnectHelper">断开</el-button>
+        <el-button type="primary" :loading="helperTesting" @click="connectHelper">连接</el-button>
+      </template>
+    </el-dialog>
   </ToolPage>
 </template>
 
 <style scoped>
+.engine-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  background: var(--el-fill-color-lighter);
+}
+.engine-bar.engine-ready {
+  border-color: var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+}
+.engine-bar.engine-need-token {
+  border-color: var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+}
+.engine-icon {
+  font-size: 20px;
+  color: var(--el-text-color-secondary);
+  flex: none;
+}
+.engine-ready .engine-icon {
+  color: var(--el-color-success);
+}
+.engine-need-token .engine-icon {
+  color: var(--el-color-warning);
+}
+.engine-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.engine-desc {
+  margin-top: 2px;
+  line-height: 1.5;
+}
+.engine-desc code,
+.helper-help code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--el-fill-color);
+  font-family: var(--el-font-family-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+.helper-help p {
+  margin: 8px 0;
+  line-height: 1.7;
+  font-size: 13px;
+}
+.helper-help ol {
+  margin: 8px 0 14px;
+  padding-left: 20px;
+  line-height: 1.9;
+  font-size: 13px;
+}
+.result-path {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+  font-size: 12px;
+  word-break: break-all;
+}
 .vt-tabs {
   --el-tabs-header-height: 42px;
 }

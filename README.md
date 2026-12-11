@@ -15,6 +15,7 @@ npm run build      # 类型检查 + 生产构建,产物在 dist/
 npm run type-check # 仅类型检查(vue-tsc --noEmit)
 npm run verify     # build + 产物自检(入口 / manifest / sw.js / 图标 / 资源)
 npm run preview    # 本地预览构建产物
+npm run helper     # 可选:启动视频工具箱的本地 ffmpeg 助手(处理大文件)
 ```
 
 Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动化测试,改动后的校验方式是 `type-check` + `build`,再到浏览器里实际操作一遍;发版前建议直接跑 `npm run verify`。
@@ -89,12 +90,23 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 | 一言卡片 | `v1.hitokoto.cn` | 获取一句话 |
 | Whois 查询 | `rdap.org` | 域名 / IP 注册信息 |
 | 局域网文件直传 | `broker.emqx.io`(MQTT 信令)+ Google / Cloudflare STUN | 只交换信令,文件走 WebRTC 点对点,不经服务器中转 |
-| 视频工具箱 | `cdn.jsdelivr.net` → `unpkg.com` | 首次使用下载约 31MB 的 ffmpeg 解码核心,之后缓存在本机;视频文件本身不上传 |
+| 视频工具箱 | `cdn.jsdelivr.net` → `unpkg.com` | 首次使用下载约 31MB 的 ffmpeg 解码核心,之后缓存在本机;视频文件本身不上传。可选的本机助手通过 `127.0.0.1:47821` 调用系统 ffmpeg,同样不上传 |
 | API 测试器、WebSocket 在线测试 | 用户指定的地址 | 默认分别是 `httpbin.org`、`ws.postman-echo.com` |
 | EXIF 查看 | 高德地图、Google 地图 | 仅在点击「高德地图打开 / Google Maps」链接时跳转 |
 | 云同步 | Supabase | 仅在配置并登录后 |
 
 另有几处间接的外部请求:Markdown 编辑器导出的 HTML 文件引用 `cdn.jsdelivr.net` 上的代码高亮样式(只影响导出文件),工具栏「图片」按钮插入的示例地址指向 `picsum.photos`(预览时才加载);添加自定义网站时若填写了图标地址,浏览器会向该地址请求图标。
+
+### 视频工具箱的大文件模式(可选)
+
+浏览器内解码受内存限制,建议用于 **≤500MB** 的文件。处理更大的视频时,可在本机启动零依赖的 Node 助手,由它调用系统 ffmpeg:
+
+```bash
+brew install ffmpeg     # macOS;Windows 请下载静态版并把 bin 加入 PATH
+npm run helper          # 或直接 node helper/server.mjs
+```
+
+终端会打印监听地址 `http://127.0.0.1:47821` 和配对令牌。打开「视频工具箱 → 连接本地引擎」粘贴令牌即可。文件只通过 loopback 在本机流转,不经过互联网;成品保存到系统下载目录(可用 `OUTPUT_DIR` 修改),大文件结果不会回传到浏览器。未启动助手时页面会自动回退到浏览器内解码,功能不受影响。接口、安全说明与跨平台启动脚本见 `helper/README.md`。
 
 ## 技术要点
 
@@ -121,6 +133,7 @@ uTools/
 ├── index.html
 ├── vite.config.ts / tsconfig.json / package.json
 ├── .env.example               # Supabase 两个变量(复制为 .env,.env 不入库)
+├── helper/                    # 视频工具箱本地助手(零依赖 Node + 系统 ffmpeg,可选)
 ├── README.md                  # 本文件:使用与架构
 ├── HANDOVER.md                # 交接说明:速览 / 未完成项 / 踩坑清单 / 时间线
 └── src/

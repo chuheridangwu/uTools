@@ -14,6 +14,7 @@ export const CATEGORIES: ToolCategory[] = [
   { key: 'dev', label: '开发工具', icon: 'Monitor', desc: 'JSON、代码、正则、API 等开发常用' },
   { key: 'text', label: '文本工具', icon: 'EditPen', desc: '编辑、对比、翻译与写作' },
   { key: 'image', label: '图片工具', icon: 'Picture', desc: '转换、压缩、水印与二维码' },
+  { key: 'video', label: '视频工具', icon: 'VideoCamera', desc: '转码、拼接与格式对比' },
   { key: 'data', label: '数据文件', icon: 'Files', desc: 'CSV 等数据文件查看与转换' },
   { key: 'lan', label: '局域网', icon: 'Wifi', desc: '同网设备直连互传文件与文本' },
 ]
@@ -179,6 +180,15 @@ export const TOOLS: ToolMeta[] = [
     short: '一键去背景 / 换底色 / 一寸二寸签证照',
     keywords: ['证件照', '一寸', '二寸', '签证照', '去背景', '抠图', '换底色', '白底', '蓝底', '红底', 'idphoto', 'portrait'],
     desc: '上传照片后一键识别纯色背景并去除,可换白/蓝/红等底色,按一寸、二寸、护照、签证等标准尺寸裁剪,支持自定义 mm 与 DPI,还能排版到 5/6/7 寸相纸批量打印;全部本地处理,照片不上传。',
+  },
+
+  // ────────────────────────── 视频工具 ──────────────────────────
+  {
+    key: 'video-toolkit', path: '/video-toolkit', name: '视频工具箱', icon: 'VideoCamera',
+    category: 'video', accent: '#0ea5e9', isNew: true,
+    short: '转码为 MP4 / 多段拼接 / 格式体积对比',
+    keywords: ['视频', '转码', 'mp4', 'avi', 'flv', 'mkv', '拼接', '合并', '压缩', '格式', 'ffmpeg', 'video'],
+    desc: '纯浏览器本地视频处理:任意常见格式转码为 MP4(H.264/AAC),支持快速转封装与重新编码;多段视频按顺序拼接,自动统一分辨率/帧率;并给出 MP4 / HEVC / AV1 / AVI / FLV 等格式的体积与清晰度对比。首次使用下载约 31MB 解码核心,文件不上传。',
   },
 
   // ────────────────────────── 数据文件 ──────────────────────────

@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-12-03** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-11** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -8,8 +8,8 @@
 ## 0. 30 秒速览
 
 - **这是什么**:Vue 3 + TypeScript + Vite + Element Plus,「找Tab(https://www.zhaotab.com/)」风格的桌面化在线工具箱。
-- **两个形态**:有路由的「工具」(`config/tools.ts`,31 个)与无路由的「桌面应用」(`config/desktopApps.ts`,82 条注册、**2 条排除** → 80 个)。其中 **16 个「整页应用」**(`appCatalog.ts` 的 `FULLSCREEN_APPS`:漫画阅读器、本地媒体、JSON 生成器/查看器、长图拼接、Markdown 编辑器、文本对比、CSV 查看器、SVG 编辑器、HTML 编辑器、画板、四象限笔记、PDF 转图片、Office 文档预览、PDF 工具箱、证件照制作)点击后**换独立路径打开**(`router.push`,工具用自身 path、桌面应用挂 `/app/<key>`),浏览器返回/页内返回按钮回到来源页(对齐找Tab 的 /json-format 模型);其余以浮层 `AppWindow` 打开。
-- **统一目录**:`config/appCatalog.ts` 把两者合并成 `CATALOG`(**111 条**),商店、桌面、搜索、命令面板全部只认这一份。
+- **两个形态**:有路由的「工具」(`config/tools.ts`,32 个)与无路由的「桌面应用」(`config/desktopApps.ts`,82 条注册、**2 条排除** → 80 个)。其中 **16 个「整页应用」**(`appCatalog.ts` 的 `FULLSCREEN_APPS`:漫画阅读器、本地媒体、JSON 生成器/查看器、长图拼接、Markdown 编辑器、文本对比、CSV 查看器、SVG 编辑器、HTML 编辑器、画板、四象限笔记、PDF 转图片、Office 文档预览、PDF 工具箱、证件照制作)点击后**换独立路径打开**(`router.push`,工具用自身 path、桌面应用挂 `/app/<key>`),浏览器返回/页内返回按钮回到来源页(对齐找Tab 的 /json-format 模型);其余以浮层 `AppWindow` 打开。
+- **统一目录**:`config/appCatalog.ts` 把两者合并成 `CATALOG`(**112 条**),商店、桌面、搜索、命令面板全部只认这一份。
 - **默认首页是桌面模式**:壁纸 + 系统栏 + 时钟 + 中央拼音搜索 + 圆角图标网格 + Dock + 右键菜单。商店 / 设置 / 添加 App 是**整页**,靠 `?p=store|settings|add-app` 深链接切换;整页应用(FULLSCREEN_APPS 16 个)以独立路径二级页打开(见第 8 节 2026-11-12)。
 - **没有后端 → 已部分改变(2026-11-13)**:云同步 P1 上线——Supabase 登录(邮箱魔法链接,当日 `0311f8e` 由验证码改来)+ 通用 `app_state` 表(kv 整包同步),离线优先,localStorage 仍是运行时数据源;首批同步 desktop-state / todo / sticky-notes / expense(见 `syncScopes.ts`);未配置 env 或未登录时完全等价纯本地模式。导出/导入 JSON 备份保留。**✅ 2026-12-01 已修复 todo / sticky-notes / expense 不推送的问题**,策略为「本地优先 + 补推」,详见第 6 节 C。
 - **不做**:游戏中心、3D 魔方、电台随身听、公众号排版;商店分类「游戏」「阅读」也不做(见 `EXCLUDED_KEYS`)。
@@ -63,15 +63,15 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 | 指标 | 数值 |
 | --- | --- |
-| `CATALOG` 总数 | **111** |
-| 桌面应用 / 路由工具 | 80 / 31(注册表 82 条,排除电台随身听、公众号排版) |
+| `CATALOG` 总数 | **112** |
+| 桌面应用 / 路由工具 | 80 / 32(注册表 82 条,排除电台随身听、公众号排版) |
 | 默认桌面图标 | 15 个(`DEFAULT_DESKTOP_IDS`,其余在商店「添加」;2026-11-12 由 34 个改为用户指定的 15 项) |
 | 默认 Dock | 4 个系统入口(首页 / 添加 App / 应用商店 / 设置)+ 4 个固定应用(`DEFAULT_DOCK_IDS`) |
 | 整页应用(`FULLSCREEN_APPS`) | 16 个 |
-| 商店卡片 | 111 张 |
+| 商店卡片 | 112 张 |
 
 分类计数(浏览器实测,与 README 一致):
-`全部 111 · 效率工具 21 · 开发工具 29 · 设计资源 13 · 生活实用 24 · 文本工具 3 · 图片工具 13 · 数据文件 7 · 局域网 1`
+`全部 112 · 效率工具 21 · 开发工具 29 · 设计资源 13 · 生活实用 24 · 文本工具 3 · 图片工具 13 · 视频工具 1 · 数据文件 7 · 局域网 1`
 排除项泄漏 **0**。
 
 ### 3.2 构建 / 校验
@@ -252,7 +252,7 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 src/
   main.ts / App.vue              # 入口;三选一渲染:桌面模式的整页二级页(<router-view> + 返回按钮)/ DesktopHome / 经典列表(侧边栏 + 卡片)
   config/
-    tools.ts                     # 31 个「有路由的工具」注册表
+    tools.ts                     # 32 个「有路由的工具」注册表
     desktopApps.ts               # 82 条「浮层应用」注册表(2 条被排除)
     appCatalog.ts                # ★ 唯一目录源:CATALOG / CATALOG_MAP / STORE_CATEGORIES /
                                  #   DEFAULT_DESKTOP_IDS / RELEASE_BATCHES / searchCatalog
@@ -281,7 +281,7 @@ src/
   utils/pwa.ts                   # Service Worker 注册 + 「发现新版本 / 立即刷新」
   styles/desktop-pages.css       # 整页共用样式(--zt-* 变量,亮/暗两套)
   views/apps/*.vue               # 桌面应用视图
-  views/*.vue                    # 31 个路由工具视图 + Home
+  views/*.vue                    # 32 个路由工具视图 + Home
 scripts/verify-dist.mjs          # npm run verify 的 dist 自检(入口 / manifest / sw.js / 资源)
 scripts/gen-icons.mjs            # PWA 图标生成(零依赖)
 ```
@@ -308,13 +308,13 @@ scripts/gen-icons.mjs            # PWA 图标生成(零依赖)
 
 **桌面(默认首页)**:壁纸(渐变 / 内联 SVG)、顶部系统栏、时钟、中央搜索(拼音,`pinyin-pro`)、圆角图标网格、分页、底部 Dock(4 个系统入口 + 用户固定应用)、右键菜单、双击空白隐藏图标、图标尺寸 / 风格 / 玻璃质感 / 显示标签等偏好、聚焦显示「最近打开」。
 
-**应用商店(整页)**:111 个应用、8 个分类计数、最新上架 / 最受欢迎 / 全部应用、拼音与别名搜索、搜索分组与结果统计、最近打开横条、网格 / 列表切换(持久化)、「添加 / 已添加」与「打开」、手动添加任意网站。
+**应用商店(整页)**:112 个应用、9 个分类计数、最新上架 / 最受欢迎 / 全部应用、拼音与别名搜索、搜索分组与结果统计、最近打开横条、网格 / 列表切换(持久化)、「添加 / 已添加」与「打开」、手动添加任意网站。
 
 **设置(整页)**:外观与壁纸、隐藏应用管理(可恢复)、桌面布局与交互偏好、自定义站点、本地数据用量、导出 / 导入 JSON 备份。
 
 **窗口**:应用以浮层窗口打开,可最大化(双击标题栏 / 绿灯 / 右上角按钮,按应用记忆状态)、可关闭,加载态占位;路由工具与桌面应用共用 `AppIcon`。工作区 / 画布 / 阅读类应用(见 `appCatalog.ts` 的 `FULLSCREEN_APPS`,共 16 个)以**独立路径二级页**打开:桌面模式下 `App.vue` 命中路径即渲染 `<router-view>` 全屏页(左上角浮动返回),浏览器返回回来源页;其余应用保持 1100px 圆角浮层。
 
-**111 个应用**:覆盖效率 / 开发 / 设计 / 生活 / 文本 / 图片(含 PDF 转图片、证件照制作)/ 数据文件(含 Office 文档预览、PDF 工具箱)/ 局域网八类。
+**112 个应用**:覆盖效率 / 开发 / 设计 / 生活 / 文本 / 图片(含 PDF 转图片、证件照制作)/ 视频(转码、拼接与格式对比)/ 数据文件(含 Office 文档预览、PDF 工具箱)/ 局域网九类。
 
 > **长图拼接(`/image-stitch`)已升级为完整「布局拼图」**:135 个布局模板 + 14 种画布比例 + 边框/间距/圆角/背景/水印 + 高清 JPG/PNG 导出 + 剪贴板,同时保留竖向/横向长图模式。详见 3.3。
 >
@@ -764,6 +764,15 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **代码生成器**:输入支持对象或对象数组;TypeScript / Vue / Python 会合并数组所有元素的字段,缺失字段标记可选,数字/字符串等混合类型输出联合类型;新增 JSON Schema(draft 2020-12)目标;SQL 目标新增 SQLite / MySQL / PostgreSQL 方言(自增主键、标识符引号、数值类型随方言变化)。
 - **修复**:SQL 建表在样例自带 `id` 时原来会再注入一列自增 `id`,生成重复列名;现检测到已有 `id`(大小写不敏感)就跳过注入。
 - **验证**:`type-check` 0 错误、`build` 通过;dev server 浏览器实测 JSONPath 的索引 / 通配 / 缺失 / 非法路径、URL 引号注入不产生 DOM、种子复现与跨格式 UUID 一致、CSV / SQL 下载内容正确(21 行 CSV、20 条 INSERT)、TS 合并字段与可选标记、JSON Schema `required` / `additionalProperties`、三方言建表语句,控制台 0 error。
+
+### 2026-12-11 · 视频工具箱(转码 / 拼接 / 格式对比)
+
+- **新增独立工具页** `views/VideoToolkit.vue`(路由 `/video-toolkit`,分类「视频工具」,`isNew`):三个 Tab —— ①任意常见格式转 MP4(H.264 + AAC),支持「快速转封装 `-c copy`」与「重新编码 `libx264 CRF`」,可选分辨率 / 质量档位 / 音频处理,并给出按码率估算的输出体积与格式对比表;②多段视频按顺序拼接,参数一致时走 concat demuxer 不重编码,否则用 `concat` filter 统一分辨率(等比缩放 + 补边)、帧率、SAR,缺音轨的片段用 `anullsrc` 补静音;③格式 / 码率速查表(容器 ≠ 编码)。
+- **依赖与体积**:引入 `@ffmpeg/ffmpeg@0.12.15`;`@ffmpeg/core` 因 wasm 约 31MB 超过 Cloudflare Pages 单文件 25MiB 上限,**不打包进 dist**,运行时优先从 jsDelivr、失败降级 unpkg 下载 ESM 核心,写入 Cache Storage(`utools-ffmpeg-core-v1`)复用;单线程核心不需要 `SharedArrayBuffer` / COOP-COEP。
+- **Vite 适配**:`optimizeDeps.exclude: ['@ffmpeg/ffmpeg']`,否则预构建会把 worker 路径改写成 `/node_modules/.vite/deps/worker.js` 而 404;构建产物中 worker 正常输出为 `dist/assets/worker-*.js`。
+- **进度**:接入 `useTaskProgress()`,核心下载按字节、转码 / 拼接按 ffmpeg `progress` 事件推进;取消时 `terminate()` 并清空实例,下一次操作重新加载(核心已缓存,秒开)。
+- **验证**:`type-check` 0 错误、`build` 通过;dev 与 `vite preview`(生产产物)均实测:MP4 重新编码、FLV 快速转封装、AVI(mpeg4+mp3)重新编码、2 段同参数快速拼接、2 段不同分辨率自动重编码、含无音轨片段的补静音拼接,输出均可播放且时长 / 分辨率正确,控制台 0 error;商店分类实测「全部 112 · … · 视频工具 1」。
+- **已知限制**:纯前端单线程,大文件(>500MB)可能内存不足,界面已有提示;`-c copy` 仅适用于源编码能被 MP4 承载的情况(界面注明)。
 
 ---
 

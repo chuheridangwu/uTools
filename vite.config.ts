@@ -12,6 +12,14 @@ export default defineConfig({
     port: 5199,
     host: true, // 允许局域网访问
   },
+  /**
+   * @ffmpeg/ffmpeg 自带 Web Worker(通过 `new URL('./worker.js', import.meta.url)`),
+   * 被 Vite 预构建后 worker 路径会变成 /node_modules/.vite/deps/worker.js 而 404。
+   * 排除预构建后,worker 由 Vite 的 worker 插件直接处理,开发与构建都正常。
+   */
+  optimizeDeps: {
+    exclude: ['@ffmpeg/ffmpeg'],
+  },
   // 路径别名:@ 指向 src 目录
   resolve: {
     alias: {

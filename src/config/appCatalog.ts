@@ -51,19 +51,20 @@ export const STORE_CATEGORIES: StoreCategory[] = [
   { key: 'life', label: '生活实用', fromZhaotab: true },
   { key: 'text', label: '文本工具', fromZhaotab: false },
   { key: 'image', label: '图片工具', fromZhaotab: false },
+  { key: 'video', label: '视频工具', fromZhaotab: false },
   { key: 'data', label: '数据文件', fromZhaotab: false },
   { key: 'lan', label: '局域网', fromZhaotab: false },
 ]
 
 /** 找Tab 数据模型里的 all_tags,去掉游戏 / 阅读,补上我们自己的标签 */
 export const ALL_TAGS = [
-  '全部', '效率', '开发', '设计', '生活', '图片', '文本',
+  '全部', '效率', '开发', '设计', '生活', '图片', '文本', '视频',
   '数据', '网络', 'AI', '工具', '资讯', '音乐',
 ] as const
 
 /** 工具分类 key → 商店分类 key(同名,保留我们自己的分类) */
 const TOOL_CATEGORY_MAP: Record<string, string> = {
-  dev: 'dev', text: 'text', image: 'image', data: 'data', lan: 'lan', life: 'life',
+  dev: 'dev', text: 'text', image: 'image', video: 'video', data: 'data', lan: 'lan', life: 'life',
 }
 
 /** 桌面应用的中文分类 → 商店分类 key */
@@ -151,6 +152,7 @@ const RELEASE_BATCHES: string[][] = [
   ['office-viewer'],
   ['pdf-toolkit'],
   ['id-photo'],
+  ['video-toolkit'],
 ]
 
 const RELEASE_INDEX = new Map<string, number>()
@@ -178,6 +180,7 @@ function tagsOf(category: string, keywords: string[]): string[] {
     life: ['生活'],
     text: ['文本', '效率'],
     image: ['图片', '设计'],
+    video: ['视频', '工具'],
     data: ['数据', '工具'],
     lan: ['网络', '工具'],
   }

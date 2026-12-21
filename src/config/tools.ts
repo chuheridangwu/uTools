@@ -195,8 +195,8 @@ export const TOOLS: ToolMeta[] = [
   {
     key: 'local-media', path: '/local-media', name: '本地媒体浏览器', icon: 'FolderOpened',
     category: 'data', accent: '#0ea5e9', isNew: true,
-    short: '浏览本地照片与视频(含 HEIC / RMVB)', keywords: ['本地', '照片', '视频', 'heic', 'rmvb', '转码', '相册', 'photo', 'video'],
-    desc: '选择本地文件夹,在浏览器内(不上传)浏览照片与视频:自动缩略图、面包屑导航、搜索筛选,支持 JPEG/PNG/WebP/HEIC/HEIF 照片与连续视频播放;RMVB 会在本地转码为 MP4 后播放。',
+    short: '浏览本地照片与视频(含 HEIC / RMVB / M3U8)', keywords: ['本地', '照片', '视频', 'heic', 'rmvb', 'flv', 'avi', 'm3u8', 'hls', '转码', '相册', 'photo', 'video'],
+    desc: '选择本地文件夹,在浏览器内(不上传)浏览照片与视频:自动缩略图、面包屑导航、搜索筛选,支持 JPEG/PNG/WebP/HEIC/HEIF 照片与连续视频播放;RMVB / FLV / AVI / M3U8 会在本地转码为 MP4 后播放。',
   },
   {
     key: 'lan-transfer', path: '/lan-transfer', name: '局域网文件直传', icon: 'Connection',

@@ -794,6 +794,12 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **公共加载器**:把 ffmpeg.wasm 的 CDN 下载 + Cache Storage + 实例管理抽到 `src/utils/ffmpegCore.ts`,视频工具箱与本地媒体浏览器共用同一份核心缓存;取消加载 / 转码时统一 `terminateFFmpeg()`,避免遗留 Worker。
 - **验证**:`type-check` 0 错误、`npm run build` 通过;同步更新工具元数据、README 外部请求说明。
 
+### 2026-12-21 · 本地媒体浏览器补充 FLV / AVI / M3U8
+
+- **FLV / AVI**:加入转码播放集合(与 RMVB 共用同一套 ffmpeg.wasm → MP4 流程),播放器进度文案、错误信息与下载原文件行为同步按格式显示。
+- **M3U8(本地 HLS)**:新增 `src/utils/localHls.ts`。从所选文件夹的全部文件中按相对路径解析 m3u8 引用的切片 / 密钥(`EXT-X-KEY`)/ 初始化分片(`EXT-X-MAP`),支持 `../`、URL 编码、主播放列表自动取第一个本地变体;把引用改写为扁平文件名后写入 ffmpeg 虚拟文件系统,由 HLS demuxer(`-allowed_extensions ALL -protocol_whitelist file,crypto,data`)转码为 MP4。找不到本地切片、引用网络地址、循环引用或切片总大小超过 500MB 时给出明确提示并中止;切片文件不再作为媒体卡片显示,但会保留在 `allFiles` 索引中供 m3u8 使用。
+- **验证**:`type-check` 0 错误、`npm run build` 通过;Node 直接导入 `localHls.ts` 验证了普通媒体列表、主播放列表跳转、密钥与中文/编码文件名、`../` 相对路径、缺失切片报错;同步更新工具元数据与 README。
+
 ---
 
 ## 9. 下次接手推荐动作

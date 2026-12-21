@@ -6,7 +6,8 @@
  *  - 音频:mp3 / m4a,独立播放器 + 连续播放列表
  *  - 照片:JPEG / JPG / PNG / WebP / HEIC / HEIF,支持大图查看与左右切换;
  *    HEIC/HEIF 浏览器普遍无法直接解码,由 heic2any 在本地转码后展示
- *  - RMVB:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 在本地转码为 MP4
+ *  - RMVB / FLV / AVI / M3U8:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 在本地转码为 MP4；
+ *    M3U8 会自动从已选文件夹中查找引用的本地切片与密钥
  *  - 面包屑导航、当前目录搜索、类型筛选与排序
  * 所有文件仅通过内存中的 Object URL 访问。
  */
@@ -31,13 +32,14 @@ import ToolPage from '@/components/ToolPage.vue'
 import { formatSize } from '@/utils/common'
 import { loadFFmpeg, terminateFFmpeg } from '@/utils/ffmpegCore'
 import type { FFmpegInstance } from '@/utils/ffmpegCore'
+import { prepareLocalHls } from '@/utils/localHls'
 
 /** 允许的照片扩展名(按需求限定) */
 const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
 /** 常见视频扩展名(能否直接播放取决于浏览器解码能力) */
-const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'wmv', 'flv', 'rmvb']
+const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'wmv', 'flv', 'rmvb', 'm3u8']
 /** 浏览器无法直接解码，需先在本地转码为 MP4 的格式 */
-const TRANSCODE_EXTS = ['rmvb']
+const TRANSCODE_EXTS = ['rmvb', 'flv', 'avi', 'm3u8']
 /** 浏览器内转码的体积上限（与视频工具箱保持一致） */
 const MAX_TRANSCODE_SIZE = 500 * 1024 * 1024
 /** 转码结果缓存：方便播放列表内来回切换，同时限制内存占用 */
@@ -97,6 +99,8 @@ const showAudioPlaylist = ref(true)
 
 /** 已创建的 Object URL,卸载时统一回收 */
 const urls = new Set<string>()
+/** 当前文件夹内全部文件（相对路径 → File），供 m3u8 查找本地切片 */
+const allFiles = new Map<string, File>()
 let disposed = false
 
 function track(url: string): string {
@@ -108,6 +112,7 @@ function revokeAll() {
   urls.forEach((u) => URL.revokeObjectURL(u))
   urls.clear()
   transcodeCache.clear()
+  allFiles.clear()
 }
 
 function needsTranscode(item: MediaItem): boolean {
@@ -265,7 +270,7 @@ async function prepareThumb(item: MediaItem): Promise<void> {
       }
       item.thumbState = 'done'
     } else if (needsTranscode(item)) {
-      // RMVB 无法由浏览器直接解码取帧，等首次转码播放后再补缩略图
+      // 这些格式无法由浏览器直接解码取帧，等首次转码播放后再补缩略图
       item.thumbState = 'done'
     } else {
       const url = await videoLimit(() => makeVideoThumb(item.file))
@@ -353,6 +358,7 @@ async function onPick(e: Event) {
   const list: MediaItem[] = []
   picked.forEach((file, i) => {
     const rel = relPaths[i]
+    allFiles.set(rel, file)
     const parts = rel.split('/')
     const name = parts[parts.length - 1]
     const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : ''
@@ -453,19 +459,33 @@ async function cleanupFFmpegFiles(ff: FFmpegInstance, names: string[]) {
   }
 }
 
-/** 用 ffmpeg.wasm 把 RMVB 重新编码为浏览器可播放的 MP4(H.264/AAC) */
+/** 用 ffmpeg.wasm 把浏览器无法直接解码的格式重新编码为 MP4(H.264/AAC) */
 async function transcodeForPlayback(item: MediaItem, token: number) {
-  if (item.size > MAX_TRANSCODE_SIZE) {
-    playerError.value = `该 RMVB 文件超过 ${formatSize(MAX_TRANSCODE_SIZE)}，浏览器内转码容易内存不足。可先用「视频工具箱」的本地引擎转成 MP4，或使用本地播放器。`
-    return
-  }
+  const label = item.ext.toUpperCase()
   transcoding.value = true
   transcodeProgress.value = 0
   transcodeDetail.value = '准备解码核心…'
-  const inputName = 'input.rmvb'
+  const inputName = `input.${item.ext}`
   const outputName = 'output.mp4'
+  let cleanupNames = [inputName, outputName]
   let ff: FFmpegInstance | null = null
   try {
+    let hlsBundle: Awaited<ReturnType<typeof prepareLocalHls>> | null = null
+    let inputSize = item.size
+    if (item.ext === 'm3u8') {
+      transcodeDetail.value = '解析 M3U8 播放列表…'
+      hlsBundle = await prepareLocalHls(item.file, item.path, allFiles)
+      if (token !== transcodeToken || !playerOpen.value) return
+      inputSize = hlsBundle.totalSize
+      cleanupNames = [inputName, outputName, ...hlsBundle.assets.map((asset) => asset.name)]
+    }
+    if (inputSize > MAX_TRANSCODE_SIZE) {
+      throw new Error(
+        `该 ${label} 文件${item.ext === 'm3u8' ? '的切片总大小' : ''}超过 ${formatSize(MAX_TRANSCODE_SIZE)}，` +
+          '浏览器内转码容易内存不足。可先用「视频工具箱」的本地引擎转成 MP4，或使用本地播放器。',
+      )
+    }
+
     ff = await loadFFmpeg({
       onDetail: (detail) => {
         if (token === transcodeToken) transcodeDetail.value = detail
@@ -473,15 +493,34 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
     })
     if (token !== transcodeToken || !playerOpen.value) return
 
-    transcodeDetail.value = '写入 RMVB 文件…'
-    await cleanupFFmpegFiles(ff, [inputName, outputName])
-    await ff.writeFile(inputName, new Uint8Array(await item.file.arrayBuffer()))
+    await cleanupFFmpegFiles(ff, cleanupNames)
+    if (hlsBundle) {
+      for (let i = 0; i < hlsBundle.assets.length; i++) {
+        if (token !== transcodeToken || !playerOpen.value) {
+          await cleanupFFmpegFiles(ff, cleanupNames)
+          return
+        }
+        const asset = hlsBundle.assets[i]
+        if (i === 0 || i === hlsBundle.assets.length - 1 || i % 10 === 0) {
+          transcodeDetail.value = `写入 M3U8 切片 ${i + 1}/${hlsBundle.assets.length}…`
+        }
+        await ff.writeFile(asset.name, new Uint8Array(await asset.file.arrayBuffer()))
+      }
+      if (token !== transcodeToken || !playerOpen.value) {
+        await cleanupFFmpegFiles(ff, cleanupNames)
+        return
+      }
+      await ff.writeFile(inputName, hlsBundle.playlist)
+    } else {
+      transcodeDetail.value = `写入 ${label} 文件…`
+      await ff.writeFile(inputName, new Uint8Array(await item.file.arrayBuffer()))
+    }
     if (token !== transcodeToken || !playerOpen.value) {
-      await cleanupFFmpegFiles(ff, [inputName, outputName])
+      await cleanupFFmpegFiles(ff, cleanupNames)
       return
     }
 
-    transcodeDetail.value = '正在转码为 MP4…'
+    transcodeDetail.value = `正在转码 ${label} 为 MP4…`
     const logs: string[] = []
     const onLog = (event: LogEvent) => {
       logs.push(event.message)
@@ -495,9 +534,10 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
     ff.on('log', onLog)
     ff.on('progress', onProgress)
     let code = -1
+    const inputArgs = item.ext === 'm3u8' ? ['-protocol_whitelist', 'file,crypto,data', '-allowed_extensions', 'ALL', '-i', inputName] : ['-i', inputName]
     try {
       code = await ff.exec([
-        '-i', inputName,
+        ...inputArgs,
         '-c:v', 'libx264',
         '-preset', 'veryfast',
         '-crf', '23',
@@ -512,7 +552,7 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
       ff.off('progress', onProgress)
     }
     if (token !== transcodeToken || !playerOpen.value) {
-      await cleanupFFmpegFiles(ff, [inputName, outputName])
+      await cleanupFFmpegFiles(ff, cleanupNames)
       return
     }
     if (code !== 0) {
@@ -521,13 +561,13 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
         .filter(Boolean)
         .slice(-5)
         .join('\n')
-      throw new Error(`RMVB 转码失败（ffmpeg 返回 ${code}）${tail ? `\n${tail}` : ''}`)
+      throw new Error(`${label} 转码失败（ffmpeg 返回 ${code}）${tail ? `\n${tail}` : ''}`)
     }
 
     const data = await ff.readFile(outputName)
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
     const blob = new Blob([bytes as unknown as BlobPart], { type: 'video/mp4' })
-    await cleanupFFmpegFiles(ff, [inputName, outputName])
+    await cleanupFFmpegFiles(ff, cleanupNames)
     if (token !== transcodeToken || !playerOpen.value) return
 
     putCachedTranscode(item.path, blob)
@@ -548,10 +588,10 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
       item.thumbState = 'done'
     })
   } catch (err) {
-    if (ff) await cleanupFFmpegFiles(ff, [inputName, outputName])
+    if (ff) await cleanupFFmpegFiles(ff, cleanupNames)
     if (token !== transcodeToken) return
     transcoding.value = false
-    playerError.value = (err as Error)?.message || 'RMVB 转码失败'
+    playerError.value = (err as Error)?.message || `${label} 转码失败`
   }
 }
 
@@ -685,7 +725,7 @@ onBeforeUnmount(() => {
     <template #desc>
       选择一个本地文件夹,直接在浏览器中浏览照片、音频与视频(文件不会上传)。照片支持 JPEG / JPG / PNG / WebP / HEIC / HEIF,
       HEIC/HEIF 会在本地转换为可显示格式;音频支持 MP3 / M4A;视频自动截帧缩略并可连续播放,
-      RMVB 会在本地转码为 MP4 后播放。
+      RMVB / FLV / AVI / M3U8 会在本地转码为 MP4 后播放(M3U8 需与本地切片文件一起选中)。
     </template>
 
     <!-- 选择文件夹 -->
@@ -825,7 +865,7 @@ onBeforeUnmount(() => {
             <div v-else class="video-placeholder">
               <template v-if="transcoding">
                 <el-icon class="is-loading" :size="30"><VideoCamera /></el-icon>
-                <p>正在本地转码 RMVB 以便播放… {{ transcodeProgress }}%</p>
+                <p>正在本地转码 {{ (currentVideo?.ext || '视频').toUpperCase() }} 以便播放… {{ transcodeProgress }}%</p>
                 <el-progress
                   class="transcode-progress"
                   :percentage="transcodeProgress"

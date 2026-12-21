@@ -37,6 +37,8 @@ export interface LocalJob {
   message: string
   error?: string
   result?: LocalJobResult
+  /** 媒体浏览器播放预览结果用的流地址（相对路径，已带任务专属 key） */
+  streamPath?: string
   probe?: {
     duration: number
     width: number
@@ -53,6 +55,8 @@ export interface LocalTranscodeOptions {
   resolution: 'source' | '1080' | '720' | '480'
   quality: 'high' | 'balanced' | 'small'
   audio: 'aac' | 'copy' | 'none'
+  /** 仅用于媒体浏览器预览：结果留在临时目录，不保存到下载目录 */
+  preview?: boolean
 }
 
 export interface LocalConcatOptions {
@@ -152,14 +156,55 @@ export async function uploadLocalInput(
   index: number,
   file: File,
   signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
 ): Promise<number> {
-  const res = await request(
-    `/api/jobs/${id}/files/${index}?name=${encodeURIComponent(file.name)}`,
-    { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: file },
-    signal,
-  )
-  const data = (await res.json()) as { size: number }
-  return data.size
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError())
+      return
+    }
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', `${BASE}/api/jobs/${id}/files/${index}?name=${encodeURIComponent(file.name)}`)
+    const token = getHelperToken()
+    if (token) xhr.setRequestHeader('x-helper-token', token)
+    xhr.setRequestHeader('content-type', 'application/octet-stream')
+    xhr.responseType = 'text'
+
+    const cleanup = () => signal?.removeEventListener('abort', onAbort)
+    const onAbort = () => xhr.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total || file.size)
+    }
+    xhr.onerror = () => {
+      cleanup()
+      reject(new Error('无法上传到本地引擎，请确认助手仍在运行'))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      reject(abortError())
+    }
+    xhr.onload = () => {
+      cleanup()
+      if (xhr.status === 401) {
+        reject(new HelperAuthError())
+        return
+      }
+      let data: { size?: number; error?: string } = {}
+      try {
+        data = JSON.parse(xhr.responseText || '{}') as { size?: number; error?: string }
+      } catch {
+        /* ignore */
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(data.error || `本地引擎返回 HTTP ${xhr.status}`))
+        return
+      }
+      resolve(Number(data.size ?? file.size))
+    }
+    xhr.send(file)
+  })
 }
 
 export async function runLocalJob(id: string, signal?: AbortSignal): Promise<void> {
@@ -178,6 +223,12 @@ export async function cancelLocalJob(id: string): Promise<void> {
 export async function fetchLocalResult(id: string, signal?: AbortSignal): Promise<Blob> {
   const res = await request(`/api/jobs/${id}/result`, {}, signal)
   return await res.blob()
+}
+
+/** 预览结果的可直接播放地址（视频元素无法携带 token 头，使用任务专属 key） */
+export function resolveLocalStreamUrl(job: LocalJob): string {
+  if (!job.streamPath) throw new Error('本地引擎没有返回播放地址')
+  return BASE + job.streamPath
 }
 
 export async function revealLocalFile(path: string): Promise<void> {

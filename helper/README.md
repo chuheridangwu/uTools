@@ -35,7 +35,7 @@ ffmpeg：/opt/homebrew/bin/ffmpeg
 配对令牌：xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-打开站点的「视频工具箱」，点右上角「连接本地引擎」，把令牌粘贴进去即可。
+打开站点的「视频工具箱」或「本地媒体浏览器」，点「连接本地引擎」，把令牌粘贴进去即可。
 
 ## 可选环境变量
 
@@ -70,6 +70,7 @@ OUTPUT_DIR=~/Movies/视频转码 npm run helper
 | GET | `/api/jobs/:id` | 查询状态 / 进度 / 结果 |
 | DELETE | `/api/jobs/:id` | 取消并清理 |
 | GET | `/api/jobs/:id/result` | 下载成品（小文件预览用） |
+| GET / HEAD | `/api/jobs/:id/stream?key=...` | 预览任务成品的可 Range 流地址（`<video>` 播放用，任务专属随机 key，无需额外请求头） |
 | POST | `/api/reveal` | `{path}`，在访达 / 资源管理器中显示成品 |
 
 转码选项：
@@ -79,9 +80,12 @@ OUTPUT_DIR=~/Movies/视频转码 npm run helper
   "mode": "encode",          // encode | copy
   "resolution": "source",    // source | 1080 | 720 | 480
   "quality": "balanced",     // high | balanced | small
-  "audio": "aac"             // aac | copy | none
+  "audio": "aac",            // aac | copy | none
+  "preview": true            // 可选：本地媒体浏览器预览用，结果留在临时目录供流式播放，不写入 OUTPUT_DIR
 }
 ```
+
+预览任务（`preview: true`）的成品只保留在任务临时目录，`GET /api/jobs/:id/stream` 会返回带任务专属 key 的相对地址，支持 HTTP Range 以便拖动进度条；任务完成后的 `DELETE /api/jobs/:id` 会连同临时成品一起清理（12 小时过期也会自动清理）。
 
 拼接选项：
 

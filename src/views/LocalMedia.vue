@@ -6,10 +6,10 @@
  *  - 音频:mp3 / m4a,独立播放器 + 连续播放列表
  *  - 照片:JPEG / JPG / PNG / WebP / HEIC / HEIF,支持大图查看与左右切换;
  *    HEIC/HEIF 浏览器普遍无法直接解码,由 heic2any 在本地转码后展示
- *  - RMVB / FLV / AVI / M3U8:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 在本地转码为 MP4；
- *    M3U8 会自动从已选文件夹中查找引用的本地切片与密钥
+ *  - RMVB / FLV / AVI / M3U8:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 或本机
+ *    ffmpeg 助手转码为 MP4;M3U8 会自动从已选文件夹中查找引用的本地切片与密钥
  *  - 面包屑导航、当前目录搜索、类型筛选与排序
- * 所有文件仅通过内存中的 Object URL 访问。
+ * 所有文件仅通过内存中的 Object URL 或本机引擎流地址访问。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -18,6 +18,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Close,
+  Connection,
   Download,
   Folder,
   FolderOpened,
@@ -33,13 +34,30 @@ import { formatSize } from '@/utils/common'
 import { loadFFmpeg, terminateFFmpeg } from '@/utils/ffmpegCore'
 import type { FFmpegInstance } from '@/utils/ffmpegCore'
 import { prepareLocalHls } from '@/utils/localHls'
+import {
+  HelperAuthError,
+  cancelLocalJob,
+  clearHelperToken,
+  createLocalJob,
+  detectLocalEngine,
+  getHelperToken,
+  pingLocalEngine,
+  resolveLocalStreamUrl,
+  runLocalJob,
+  setHelperToken,
+  uploadLocalInput,
+  waitForLocalJob,
+} from '@/utils/localVideoEngine'
+import type { LocalEngineHealth } from '@/utils/localVideoEngine'
 
 /** 允许的照片扩展名(按需求限定) */
 const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
 /** 常见视频扩展名(能否直接播放取决于浏览器解码能力) */
 const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'wmv', 'flv', 'rmvb', 'm3u8']
-/** 浏览器无法直接解码，需先在本地转码为 MP4 的格式 */
+/** 浏览器无法直接解码，需先转码为 MP4 的格式 */
 const TRANSCODE_EXTS = ['rmvb', 'flv', 'avi', 'm3u8']
+/** 可由本机 ffmpeg 助手转码播放的格式（M3U8 需要多切片，暂只走浏览器内转码） */
+const LOCAL_TRANSCODE_EXTS = ['rmvb', 'flv', 'avi']
 /** 浏览器内转码的体积上限（与视频工具箱保持一致） */
 const MAX_TRANSCODE_SIZE = 500 * 1024 * 1024
 /** 转码结果缓存：方便播放列表内来回切换，同时限制内存占用 */
@@ -82,13 +100,22 @@ const showPlaylist = ref(true)
 const transcoding = ref(false)
 const transcodeProgress = ref(0)
 const transcodeDetail = ref('')
+const transcodeIndeterminate = ref(false)
 
-interface TranscodeCacheEntry {
-  blob: Blob
-  size: number
-}
+type LocalEngineState = 'checking' | 'ready' | 'need-token' | 'offline'
+const localEngine = ref<LocalEngineState>('checking')
+const localHealth = ref<LocalEngineHealth | null>(null)
+const helperDialog = ref(false)
+const helperToken = ref('')
+const helperTesting = ref(false)
+
+type TranscodeCacheEntry =
+  | { kind: 'blob'; blob: Blob; size: number }
+  | { kind: 'stream'; jobId: string; url: string; size: number }
 const transcodeCache = new Map<string, TranscodeCacheEntry>()
 let transcodeToken = 0
+let activeLocalJob = ''
+let activeLocalAbort: AbortController | null = null
 
 const audioOpen = ref(false)
 const audioIndex = ref(0)
@@ -111,6 +138,9 @@ function track(url: string): string {
 function revokeAll() {
   urls.forEach((u) => URL.revokeObjectURL(u))
   urls.clear()
+  for (const entry of transcodeCache.values()) {
+    if (entry.kind === 'stream') void cancelLocalJob(entry.jobId)
+  }
   transcodeCache.clear()
   allFiles.clear()
 }
@@ -128,19 +158,27 @@ function getCachedTranscode(path: string): TranscodeCacheEntry | undefined {
   return entry
 }
 
-function putCachedTranscode(path: string, blob: Blob) {
-  transcodeCache.set(path, { blob, size: blob.size })
-  let totalBytes = 0
-  for (const entry of transcodeCache.values()) totalBytes += entry.size
+function putCachedTranscode(path: string, entry: TranscodeCacheEntry) {
+  const existing = transcodeCache.get(path)
+  if (existing?.kind === 'stream' && (entry.kind !== 'stream' || existing.jobId !== entry.jobId)) {
+    void cancelLocalJob(existing.jobId)
+  }
+  transcodeCache.delete(path)
+  transcodeCache.set(path, entry)
+  let blobBytes = 0
+  for (const item of transcodeCache.values()) {
+    if (item.kind === 'blob') blobBytes += item.size
+  }
   while (
     transcodeCache.size > MAX_TRANSCODE_CACHE_ITEMS ||
-    (totalBytes > MAX_TRANSCODE_CACHE_BYTES && transcodeCache.size > 1)
+    (blobBytes > MAX_TRANSCODE_CACHE_BYTES && transcodeCache.size > 1)
   ) {
     const oldest = transcodeCache.keys().next().value as string | undefined
     if (!oldest || oldest === path) break
-    const entry = transcodeCache.get(oldest)
+    const dropped = transcodeCache.get(oldest)
     transcodeCache.delete(oldest)
-    if (entry) totalBytes -= entry.size
+    if (dropped?.kind === 'blob') blobBytes -= dropped.size
+    else if (dropped?.kind === 'stream') void cancelLocalJob(dropped.jobId)
   }
 }
 
@@ -283,18 +321,20 @@ async function prepareThumb(item: MediaItem): Promise<void> {
   }
 }
 
-/** 截取视频开头附近的一帧作为缩略图 */
-function makeVideoThumb(file: Blob): Promise<string> {
+/** 截取视频开头附近的一帧作为缩略图（支持 Blob 或本机引擎的可跨域流地址） */
+function makeVideoThumb(source: Blob | string): Promise<string> {
   return new Promise((resolve) => {
     const video = document.createElement('video')
-    const src = URL.createObjectURL(file)
+    const isBlob = typeof source !== 'string'
+    const src = isBlob ? URL.createObjectURL(source) : source
+    if (!isBlob) video.crossOrigin = 'anonymous'
     let settled = false
     const finish = (result: string) => {
       if (settled) return
       settled = true
       video.removeAttribute('src')
       video.load()
-      URL.revokeObjectURL(src)
+      if (isBlob) URL.revokeObjectURL(src)
       resolve(result)
     }
     video.preload = 'metadata'
@@ -326,6 +366,78 @@ function makeVideoThumb(file: Blob): Promise<string> {
 /** 为一批媒体补缩略图(visible 优先,其次播放列表) */
 function ensureThumbs(list: MediaItem[]) {
   for (const item of list) void prepareThumb(item)
+}
+
+/* --------------------------- 本地引擎 --------------------------- */
+async function checkLocalEngine(notify = false) {
+  localEngine.value = 'checking'
+  const health = await detectLocalEngine()
+  localHealth.value = health
+  if (!health) {
+    localEngine.value = 'offline'
+    if (notify) ElMessage.warning('未检测到本地引擎，请先在项目目录运行 npm run helper')
+    return
+  }
+  if (!health.ffmpeg || !health.ffprobe) {
+    localEngine.value = 'offline'
+    if (notify) ElMessage.warning('本地引擎缺少 ffmpeg / ffprobe，请检查安装')
+    return
+  }
+  if (!getHelperToken()) {
+    localEngine.value = 'need-token'
+    return
+  }
+  const ok = await pingLocalEngine()
+  localEngine.value = ok ? 'ready' : 'need-token'
+}
+
+function openHelperDialog() {
+  helperToken.value = getHelperToken()
+  helperDialog.value = true
+  if (localEngine.value !== 'ready') void checkLocalEngine()
+}
+
+async function connectHelper() {
+  helperTesting.value = true
+  try {
+    setHelperToken(helperToken.value)
+    const health = await detectLocalEngine()
+    localHealth.value = health
+    if (!health) {
+      localEngine.value = 'offline'
+      ElMessage.error('没有检测到本地引擎，请先运行 npm run helper')
+      return
+    }
+    if (!health.ffmpeg || !health.ffprobe) {
+      localEngine.value = 'offline'
+      ElMessage.error('本地引擎缺少 ffmpeg / ffprobe，请检查安装')
+      return
+    }
+    const ok = await pingLocalEngine()
+    if (ok) {
+      localEngine.value = 'ready'
+      helperDialog.value = false
+      ElMessage.success('本地引擎已连接')
+    } else {
+      localEngine.value = 'need-token'
+      ElMessage.error('令牌不正确，请查看助手启动时打印的令牌')
+    }
+  } finally {
+    helperTesting.value = false
+  }
+}
+
+function disconnectHelper() {
+  // 先取消已缓存的预览任务（当前正在播放的流保留到离开播放器/过期）
+  for (const [path, entry] of [...transcodeCache]) {
+    if (entry.kind !== 'stream') continue
+    transcodeCache.delete(path)
+    if (entry.url !== videoUrl.value) void cancelLocalJob(entry.jobId)
+  }
+  clearHelperToken()
+  helperToken.value = ''
+  localEngine.value = 'need-token'
+  ElMessage.info('已断开本地引擎，大文件播放前请重新连接')
 }
 
 /* --------------------------- 文件夹选择 --------------------------- */
@@ -445,12 +557,35 @@ function openVideo(item: MediaItem) {
   ensureThumbs(playlist.value)
 }
 
+function updateThumbFromVideo(item: MediaItem, source: Blob | string, token: number) {
+  void makeVideoThumb(source).then((thumbUrl) => {
+    if (!thumbUrl) return
+    if (disposed || token !== transcodeToken) {
+      URL.revokeObjectURL(thumbUrl)
+      urls.delete(thumbUrl)
+      return
+    }
+    item.thumb = thumbUrl
+    item.thumbState = 'done'
+  })
+}
+
 function cancelTranscode() {
   transcodeToken++
+  if (activeLocalAbort) {
+    activeLocalAbort.abort()
+    activeLocalAbort = null
+  }
+  if (activeLocalJob) {
+    const id = activeLocalJob
+    activeLocalJob = ''
+    void cancelLocalJob(id)
+  }
   if (transcoding.value) terminateFFmpeg()
   transcoding.value = false
   transcodeProgress.value = 0
   transcodeDetail.value = ''
+  transcodeIndeterminate.value = false
 }
 
 async function cleanupFFmpegFiles(ff: FFmpegInstance, names: string[]) {
@@ -459,33 +594,135 @@ async function cleanupFFmpegFiles(ff: FFmpegInstance, names: string[]) {
   }
 }
 
-/** 用 ffmpeg.wasm 把浏览器无法直接解码的格式重新编码为 MP4(H.264/AAC) */
-async function transcodeForPlayback(item: MediaItem, token: number) {
+/**
+ * 用本机 ffmpeg 助手转码并通过流地址直接播放（不保存到下载目录，也不把大文件读进浏览器内存）。
+ * 返回 false 表示本地引擎不可用且文件不超过上限，可回退到浏览器内 wasm 转码。
+ */
+async function transcodeWithLocalHelper(item: MediaItem, token: number): Promise<boolean> {
   const label = item.ext.toUpperCase()
-  transcoding.value = true
-  transcodeProgress.value = 0
-  transcodeDetail.value = '准备解码核心…'
-  const inputName = `input.${item.ext}`
-  const outputName = 'output.mp4'
-  let cleanupNames = [inputName, outputName]
-  let ff: FFmpegInstance | null = null
+  const abort = new AbortController()
+  activeLocalAbort = abort
+  let jobId = ''
+  const alive = () => token === transcodeToken && playerOpen.value && !abort.signal.aborted
   try {
-    let hlsBundle: Awaited<ReturnType<typeof prepareLocalHls>> | null = null
-    let inputSize = item.size
-    if (item.ext === 'm3u8') {
-      transcodeDetail.value = '解析 M3U8 播放列表…'
-      hlsBundle = await prepareLocalHls(item.file, item.path, allFiles)
-      if (token !== transcodeToken || !playerOpen.value) return
-      inputSize = hlsBundle.totalSize
-      cleanupNames = [inputName, outputName, ...hlsBundle.assets.map((asset) => asset.name)]
-    }
-    if (inputSize > MAX_TRANSCODE_SIZE) {
-      throw new Error(
-        `该 ${label} 文件${item.ext === 'm3u8' ? '的切片总大小' : ''}超过 ${formatSize(MAX_TRANSCODE_SIZE)}，` +
-          '浏览器内转码容易内存不足。可先用「视频工具箱」的本地引擎转成 MP4，或使用本地播放器。',
-      )
+    transcodeDetail.value = '连接本机 ffmpeg…'
+    const id = await createLocalJob(
+      {
+        kind: 'transcode',
+        transcode: {
+          mode: 'encode',
+          resolution: 'source',
+          quality: 'balanced',
+          audio: 'aac',
+          preview: true,
+        },
+      },
+      abort.signal,
+    )
+    jobId = id
+    activeLocalJob = id
+    if (!alive()) {
+      void cancelLocalJob(id)
+      if (activeLocalJob === id) activeLocalJob = ''
+      return true
     }
 
+    transcodeIndeterminate.value = true
+    transcodeDetail.value = `上传 ${label} 到本机引擎…`
+    await uploadLocalInput(id, 0, item.file, abort.signal, (loaded, total) => {
+      if (!alive()) return
+      const pct = total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0
+      transcodeDetail.value = `上传 ${label} 到本机引擎… ${pct}%`
+    })
+    if (!alive()) {
+      void cancelLocalJob(id)
+      if (activeLocalJob === id) activeLocalJob = ''
+      return true
+    }
+    transcodeIndeterminate.value = false
+    transcodeProgress.value = 0
+    transcodeDetail.value = `本机 ffmpeg 正在转码 ${label}…`
+
+    await runLocalJob(id, abort.signal)
+    const job = await waitForLocalJob(
+      id,
+      (next) => {
+        if (!alive()) return
+        const pct = Math.max(0, Math.min(99, Math.round(Number.isFinite(next.progress) ? next.progress : 0)))
+        transcodeProgress.value = Math.max(transcodeProgress.value, pct)
+        if (next.message) transcodeDetail.value = next.probe ? `本机 ffmpeg：${next.message}` : next.message
+      },
+      abort.signal,
+    )
+    if (!alive()) {
+      void cancelLocalJob(id)
+      if (activeLocalJob === id) activeLocalJob = ''
+      return true
+    }
+
+    const streamUrl = resolveLocalStreamUrl(job)
+    if (activeLocalJob === id) activeLocalJob = ''
+    putCachedTranscode(item.path, {
+      kind: 'stream',
+      jobId: id,
+      url: streamUrl,
+      size: job.result?.size ?? 0,
+    })
+    videoUrl.value = streamUrl
+    transcodeProgress.value = 100
+    transcodeDetail.value = '完成'
+    transcoding.value = false
+    updateThumbFromVideo(item, streamUrl, token)
+    return true
+  } catch (err) {
+    if (jobId) await cancelLocalJob(jobId)
+    if (activeLocalJob === jobId) activeLocalJob = ''
+    transcodeIndeterminate.value = false
+    if (!alive()) return true
+    if ((err as Error)?.name === 'AbortError') return true
+
+    const authError = err instanceof HelperAuthError
+    const errMsg = (err as Error)?.message || ''
+    const networkError =
+      !authError && (!jobId || err instanceof TypeError || /无法上传到本地引擎|failed to fetch/i.test(errMsg))
+    if (networkError) localEngine.value = 'offline'
+    if (authError) {
+      localEngine.value = 'need-token'
+      helperToken.value = getHelperToken()
+    }
+    if ((authError || networkError) && item.size <= MAX_TRANSCODE_SIZE) {
+      transcodeDetail.value = authError ? '本地引擎需要配对令牌，回退到浏览器内转码…' : '本地引擎不可用，回退到浏览器内转码…'
+      return false
+    }
+    if (authError) {
+      throw new Error(
+        `该 ${label} 文件超过 ${formatSize(MAX_TRANSCODE_SIZE)}，需要本地引擎：请点击右上角「本地引擎待配对」粘贴助手启动时打印的令牌后重试。`,
+      )
+    }
+    if (networkError) {
+      throw new Error('无法连接本地引擎，请确认 npm run helper 仍在运行后重试。')
+    }
+    throw err
+  } finally {
+    if (activeLocalAbort === abort) activeLocalAbort = null
+  }
+}
+
+/** 用 ffmpeg.wasm 把浏览器无法直接解码的格式重新编码为 MP4(H.264/AAC) */
+async function transcodeWithWasm(
+  item: MediaItem,
+  token: number,
+  hlsBundle: Awaited<ReturnType<typeof prepareLocalHls>> | null,
+) {
+  const label = item.ext.toUpperCase()
+  const inputName = `input.${item.ext}`
+  const outputName = 'output.mp4'
+  const cleanupNames = hlsBundle
+    ? [inputName, outputName, ...hlsBundle.assets.map((asset) => asset.name)]
+    : [inputName, outputName]
+  let ff: FFmpegInstance | null = null
+  try {
+    transcodeDetail.value = '准备解码核心…'
     ff = await loadFFmpeg({
       onDetail: (detail) => {
         if (token === transcodeToken) transcodeDetail.value = detail
@@ -534,7 +771,10 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
     ff.on('log', onLog)
     ff.on('progress', onProgress)
     let code = -1
-    const inputArgs = item.ext === 'm3u8' ? ['-protocol_whitelist', 'file,crypto,data', '-allowed_extensions', 'ALL', '-i', inputName] : ['-i', inputName]
+    const inputArgs =
+      item.ext === 'm3u8'
+        ? ['-protocol_whitelist', 'file,crypto,data', '-allowed_extensions', 'ALL', '-i', inputName]
+        : ['-i', inputName]
     try {
       code = await ff.exec([
         ...inputArgs,
@@ -570,29 +810,76 @@ async function transcodeForPlayback(item: MediaItem, token: number) {
     await cleanupFFmpegFiles(ff, cleanupNames)
     if (token !== transcodeToken || !playerOpen.value) return
 
-    putCachedTranscode(item.path, blob)
+    putCachedTranscode(item.path, { kind: 'blob', blob, size: blob.size })
     videoUrl.value = track(URL.createObjectURL(blob))
     transcodeProgress.value = 100
     transcodeDetail.value = '完成'
     transcoding.value = false
-
-    // 转码成功后顺手补上原本无法截取的缩略图
-    void makeVideoThumb(blob).then((thumbUrl) => {
-      if (!thumbUrl) return
-      if (disposed) {
-        URL.revokeObjectURL(thumbUrl)
-        urls.delete(thumbUrl)
-        return
-      }
-      item.thumb = thumbUrl
-      item.thumbState = 'done'
-    })
+    updateThumbFromVideo(item, blob, token)
   } catch (err) {
     if (ff) await cleanupFFmpegFiles(ff, cleanupNames)
-    if (token !== transcodeToken) return
+    throw err
+  }
+}
+
+/** 转码播放入口：大文件优先走本机 ffmpeg 助手，超过 500MB 且未连接时给出提示 */
+async function transcodeForPlayback(item: MediaItem, token: number) {
+  const label = item.ext.toUpperCase()
+  transcoding.value = true
+  transcodeProgress.value = 0
+  transcodeDetail.value = '准备转码…'
+  transcodeIndeterminate.value = false
+  try {
+    let hlsBundle: Awaited<ReturnType<typeof prepareLocalHls>> | null = null
+    let inputSize = item.size
+    if (item.ext === 'm3u8') {
+      transcodeDetail.value = '解析 M3U8 播放列表…'
+      hlsBundle = await prepareLocalHls(item.file, item.path, allFiles)
+      if (token !== transcodeToken || !playerOpen.value) return
+      inputSize = hlsBundle.totalSize
+    }
+
+    const localCapable = LOCAL_TRANSCODE_EXTS.includes(item.ext)
+    if (localCapable) {
+      if (localEngine.value === 'checking') await checkLocalEngine()
+      if (token !== transcodeToken || !playerOpen.value) return
+      if (localEngine.value === 'ready') {
+        const handled = await transcodeWithLocalHelper(item, token)
+        if (handled || token !== transcodeToken || !playerOpen.value) return
+      }
+    }
+
+    if (inputSize > MAX_TRANSCODE_SIZE) {
+      if (localCapable) {
+        const hint =
+          localEngine.value === 'need-token'
+            ? '已检测到本地助手但尚未配对：请点击右上角「本地引擎待配对」粘贴令牌后重试。'
+            : '请先运行 npm run helper 启动本地助手，再点击右上角「连接本地引擎」配对后重试。'
+        throw new Error(
+          `该 ${label} 文件超过 ${formatSize(MAX_TRANSCODE_SIZE)}，浏览器内转码容易内存不足。${hint}也可使用本地播放器。`,
+        )
+      }
+      throw new Error(
+        `该 ${label} 文件的切片总大小超过 ${formatSize(MAX_TRANSCODE_SIZE)}，浏览器内转码容易内存不足。可先用本地 ffmpeg 合并转成 MP4，或使用本地播放器。`,
+      )
+    }
+
+    await transcodeWithWasm(item, token, hlsBundle)
+  } catch (err) {
+    if (token !== transcodeToken || !playerOpen.value) return
     transcoding.value = false
+    transcodeIndeterminate.value = false
     playerError.value = (err as Error)?.message || `${label} 转码失败`
   }
+}
+
+function clearVideoUrl() {
+  if (!videoUrl.value) return
+  if (videoUrl.value.startsWith('blob:')) {
+    URL.revokeObjectURL(videoUrl.value)
+    urls.delete(videoUrl.value)
+  }
+  videoUrl.value = ''
 }
 
 function playIndex(index: number) {
@@ -602,15 +889,11 @@ function playIndex(index: number) {
   playerIndex.value = index
   playerError.value = ''
   playerOpen.value = true
-  if (videoUrl.value) {
-    URL.revokeObjectURL(videoUrl.value)
-    urls.delete(videoUrl.value)
-    videoUrl.value = ''
-  }
+  clearVideoUrl()
   if (needsTranscode(item)) {
     const cached = getCachedTranscode(item.path)
     if (cached) {
-      videoUrl.value = track(URL.createObjectURL(cached.blob))
+      videoUrl.value = cached.kind === 'blob' ? track(URL.createObjectURL(cached.blob)) : cached.url
       return
     }
     const token = transcodeToken
@@ -626,23 +909,28 @@ function nextVideo() {
 
 function closePlayer() {
   cancelTranscode()
-  if (videoUrl.value) {
-    URL.revokeObjectURL(videoUrl.value)
-    urls.delete(videoUrl.value)
-    videoUrl.value = ''
-  }
+  clearVideoUrl()
   playerOpen.value = false
   playerError.value = ''
 }
 
 function onVideoError() {
-  playerError.value = '该视频编码可能不受当前浏览器支持,可尝试在本地播放器中打开。'
+  const item = currentVideo.value
+  const cached = item ? transcodeCache.get(item.path) : undefined
+  if (item && videoUrl.value.startsWith('http') && cached?.kind === 'stream') {
+    transcodeCache.delete(item.path)
+    void cancelLocalJob(cached.jobId)
+  }
+  playerError.value =
+    item && needsTranscode(item)
+      ? '转码后的视频无法播放，可重新点击该视频再次转码；若仍失败请使用本地播放器。'
+      : '该视频编码可能不受当前浏览器支持,可尝试在本地播放器中打开。'
 }
 
 function downloadCurrentVideo() {
   const item = currentVideo.value
   if (!item) return
-  // 始终下载原始文件（RMVB 播放用的是转码后的临时 MP4）
+  // 始终下载原始文件（RMVB / FLV / AVI / M3U8 播放用的是转码后的临时 MP4）
   const url = URL.createObjectURL(item.file)
   const a = document.createElement('a')
   a.href = url
@@ -709,7 +997,10 @@ function onKeydown(e: KeyboardEvent) {
   else if (e.key === 'ArrowRight') stepPhoto(1)
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void checkLocalEngine()
+})
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('keydown', onKeydown)
@@ -725,7 +1016,8 @@ onBeforeUnmount(() => {
     <template #desc>
       选择一个本地文件夹,直接在浏览器中浏览照片、音频与视频(文件不会上传)。照片支持 JPEG / JPG / PNG / WebP / HEIC / HEIF,
       HEIC/HEIF 会在本地转换为可显示格式;音频支持 MP3 / M4A;视频自动截帧缩略并可连续播放,
-      RMVB / FLV / AVI / M3U8 会在本地转码为 MP4 后播放(M3U8 需与本地切片文件一起选中)。
+      RMVB / FLV / AVI / M3U8 会在本地转码为 MP4 后播放(M3U8 需与本地切片文件一起选中);
+      RMVB / FLV / AVI 大文件可连接本机 ffmpeg 助手转码播放。
     </template>
 
     <!-- 选择文件夹 -->
@@ -734,6 +1026,23 @@ onBeforeUnmount(() => {
       <input ref="inputEl" type="file" webkitdirectory directory multiple hidden @change="onPick" />
       <div class="path" :title="pathText">{{ pathText }}</div>
       <span v-if="hasFolder" class="count">共 {{ totalCount }} 个媒体文件</span>
+      <el-button
+        class="engine-btn"
+        :class="`engine-${localEngine}`"
+        size="small"
+        :icon="Connection"
+        @click="openHelperDialog"
+      >
+        {{
+          localEngine === 'ready'
+            ? '本地引擎已连接'
+            : localEngine === 'need-token'
+              ? '本地引擎待配对'
+              : localEngine === 'checking'
+                ? '检测本地引擎…'
+                : '连接本地引擎'
+        }}
+      </el-button>
     </div>
 
     <!-- 面包屑 + 工具栏 -->
@@ -865,10 +1174,14 @@ onBeforeUnmount(() => {
             <div v-else class="video-placeholder">
               <template v-if="transcoding">
                 <el-icon class="is-loading" :size="30"><VideoCamera /></el-icon>
-                <p>正在本地转码 {{ (currentVideo?.ext || '视频').toUpperCase() }} 以便播放… {{ transcodeProgress }}%</p>
+                <p>
+                  正在本地转码 {{ (currentVideo?.ext || '视频').toUpperCase() }} 以便播放…
+                  <template v-if="!transcodeIndeterminate">{{ transcodeProgress }}%</template>
+                </p>
                 <el-progress
                   class="transcode-progress"
                   :percentage="transcodeProgress"
+                  :indeterminate="transcodeIndeterminate"
                   :stroke-width="6"
                   :show-text="false"
                 />
@@ -965,6 +1278,39 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </teleport>
+
+    <!-- 本地引擎配对 -->
+    <el-dialog v-model="helperDialog" title="连接本地引擎" width="560px">
+      <div class="helper-help">
+        <p>
+          本地引擎是一个零依赖的 Node 小程序，用你电脑上的 <b>ffmpeg</b> 转码 RMVB / FLV / AVI 等大文件，
+          适合 500MB 以上、浏览器内解码容易内存不足的视频。文件只在本机流转，预览结果仅临时存放，不会保存到下载目录。
+        </p>
+        <ol>
+          <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>
+          <li>在本项目目录运行 <code>npm run helper</code>，或直接运行 <code>node helper/server.mjs</code>。</li>
+          <li>把终端打印的「配对令牌」粘贴到下面，点「连接」。</li>
+        </ol>
+        <el-input
+          v-model="helperToken"
+          placeholder="粘贴配对令牌"
+          show-password
+          clearable
+          @keydown.enter="connectHelper"
+        />
+        <p v-if="localHealth" class="muted small">
+          已检测到助手 v{{ localHealth.version }} ·
+          {{ localHealth.ffmpeg && localHealth.ffprobe ? 'ffmpeg / ffprobe 正常' : '缺少 ffmpeg 或 ffprobe' }}
+        </p>
+        <p v-else class="muted small">还没有检测到助手，请确认它正在运行。</p>
+        <p class="muted small">未连接时，不超过 500MB 的 RMVB / FLV / AVI 仍会回退到浏览器内转码。</p>
+      </div>
+      <template #footer>
+        <el-button @click="checkLocalEngine(true)">重新检测</el-button>
+        <el-button v-if="getHelperToken()" type="danger" plain @click="disconnectHelper">断开</el-button>
+        <el-button type="primary" :loading="helperTesting" @click="connectHelper">连接</el-button>
+      </template>
+    </el-dialog>
   </ToolPage>
 </template>
 
@@ -991,6 +1337,34 @@ onBeforeUnmount(() => {
 .count {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.engine-btn.engine-ready {
+  color: var(--el-color-success);
+  border-color: var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+}
+.engine-btn.engine-need-token {
+  color: var(--el-color-warning);
+  border-color: var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+}
+.helper-help p {
+  margin: 8px 0;
+  line-height: 1.7;
+  font-size: 13px;
+}
+.helper-help ol {
+  margin: 8px 0 14px;
+  padding-left: 20px;
+  line-height: 1.9;
+  font-size: 13px;
+}
+.helper-help code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--el-fill-color);
+  font-family: var(--el-font-family-mono, ui-monospace, monospace);
+  font-size: 12px;
 }
 
 .toolbar {

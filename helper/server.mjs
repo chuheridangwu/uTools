@@ -27,7 +27,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
-const VERSION = '1.0.0'
+const VERSION = '1.1.0'
 const PORT = Number(process.env.PORT || 47821)
 const CONFIG_DIR = join(homedir(), '.utools-video-helper')
 const OUTPUT_DIR = process.env.OUTPUT_DIR
@@ -218,6 +218,13 @@ function tokenOk(req) {
   return buf.length === TOKEN_BUF.length && timingSafeEqual(buf, TOKEN_BUF)
 }
 
+function keyOk(given, expected) {
+  if (!given || !expected) return false
+  const a = Buffer.from(String(given))
+  const b = Buffer.from(String(expected))
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
 /* ------------------------------------------------------------------ *
  * 任务
  * ------------------------------------------------------------------ */
@@ -231,6 +238,7 @@ function createJob(kind, options) {
     id, kind, options: options || {}, dir,
     state: 'created', progress: 0, message: '准备中…',
     error: '', result: null, child: null, canceled: false,
+    streamKey: randomBytes(18).toString('base64url'),
     inputs: [], createdAt: Date.now(),
   }
   jobs.set(id, job)
@@ -251,6 +259,7 @@ function publicJob(job) {
     message: job.message,
     error: job.error,
     result: job.result,
+    streamPath: job.result?.path ? `/api/jobs/${job.id}/stream?key=${job.streamKey}` : undefined,
     probe: job.probe || null,
   }
 }
@@ -266,11 +275,16 @@ function finishJob(job, error) {
     job.message = '完成'
   }
   job.child = null
-  cleanupJob(job)
+  const preview = Boolean(job.options?.preview)
+  // 预览任务的结果留在 job.dir 供播放器取回，等 DELETE / 过期时再清理
+  if (error || !preview) cleanupJob(job)
   const timer = setTimeout(() => {
     const current = jobs.get(job.id)
-    if (current && current.state !== 'running' && current.state !== 'uploading') jobs.delete(job.id)
-  }, 60 * 60 * 1000)
+    if (current && current.state !== 'running' && current.state !== 'uploading') {
+      if (preview) cleanupJob(job)
+      jobs.delete(job.id)
+    }
+  }, preview ? 12 * 60 * 60 * 1000 : 60 * 60 * 1000)
   timer.unref?.()
 }
 
@@ -417,6 +431,12 @@ async function executeJob(job) {
 
     await runFFmpeg(job, transcodeArgs(input.path, output, options, info), duration, output)
 
+    if (options.preview) {
+      // 媒体浏览器预览：结果留在任务目录，不写入下载目录
+      job.result = { path: output, name: `${safeBase(input.name)}.mp4`, size: statSync(output).size, scaledHeight }
+      return
+    }
+
     const name = `${safeBase(input.name)}-mp4.mp4`
     const finalPath = uniquePath(OUTPUT_DIR, name)
     try {
@@ -512,6 +532,53 @@ function hostAllowed(req) {
   return host === `127.0.0.1:${PORT}` || host === `localhost:${PORT}` || host === `[::1]:${PORT}`
 }
 
+/** 支持 Range 的 MP4 文件流，供媒体浏览器直接播放本地助手的结果 */
+function serveFileRange(req, res, filePath, name) {
+  const total = statSync(filePath).size
+  let start = 0
+  let end = total - 1
+  let status = 200
+  const range = req.headers.range
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim())
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.writeHead(416, { 'content-range': `bytes */${total}` })
+      res.end()
+      return
+    }
+    if (m[1] === '') {
+      const suffix = Number(m[2])
+      start = Math.max(0, total - suffix)
+    } else {
+      start = Number(m[1])
+      if (m[2] !== '') end = Math.min(total - 1, Number(m[2]))
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+      res.writeHead(416, { 'content-range': `bytes */${total}` })
+      res.end()
+      return
+    }
+    status = 206
+  }
+  const headers = {
+    'content-type': 'video/mp4',
+    'content-length': Math.max(0, end - start + 1),
+    'accept-ranges': 'bytes',
+    'cache-control': 'no-store',
+    'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(name || 'video.mp4')}`,
+  }
+  if (status === 206) headers['content-range'] = `bytes ${start}-${end}/${total}`
+  res.writeHead(status, headers)
+  if (req.method === 'HEAD') {
+    res.end()
+    return
+  }
+  const stream = createReadStream(filePath, { start, end })
+  stream.on('error', () => res.destroy())
+  res.on('close', () => stream.destroy())
+  stream.pipe(res)
+}
+
 function applyCors(req, res) {
   const origin = req.headers.origin
   if (origin) {
@@ -559,6 +626,24 @@ const server = http.createServer(async (req, res) => {
 
     if (!path.startsWith('/api/')) {
       sendJson(res, 404, { ok: false, error: 'not found' })
+      return
+    }
+
+    // 媒体浏览器用 <video> 直接播放预览结果：视频元素无法附带自定义请求头，改用任务专属随机 key
+    const streamMatch = /^\/api\/jobs\/([a-f0-9-]{36})\/stream$/.exec(path)
+    if (streamMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const job = jobs.get(streamMatch[1])
+      const key = url.searchParams.get('key') || ''
+      if (!job || !keyOk(key, job.streamKey)) {
+        sendJson(res, 404, { ok: false, error: '播放地址无效' })
+        return
+      }
+      const filePath = job.result?.path
+      if (!filePath || !existsSync(filePath)) {
+        sendJson(res, 404, { ok: false, error: '结果不存在' })
+        return
+      }
+      serveFileRange(req, res, filePath, job.result.name)
       return
     }
 
@@ -671,6 +756,8 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'DELETE' && action === '') {
       if (job.state === 'done' || job.state === 'error') {
+        // 预览任务的成品在任务目录里，需要一并清理；普通任务的成品已保存到输出目录不受影响
+        cleanupJob(job)
         jobs.delete(job.id)
         sendJson(res, 200, { ok: true })
         return
@@ -712,11 +799,15 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-// 清理 2 小时前没有在跑的任务（未开始的半截上传等）
+// 清理过期任务（普通任务 2 小时，媒体浏览器预览任务 12 小时）
 const sweep = setInterval(() => {
-  const cutoff = Date.now() - 2 * 60 * 60 * 1000
+  const now = Date.now()
+  const cutoff = now - 2 * 60 * 60 * 1000
+  const previewCutoff = now - 12 * 60 * 60 * 1000
   for (const job of jobs.values()) {
-    if (job.state !== 'running' && job.createdAt < cutoff) {
+    if (job.state === 'running' || job.state === 'uploading') continue
+    const limit = job.options?.preview ? previewCutoff : cutoff
+    if (job.createdAt < limit) {
       cleanupJob(job)
       jobs.delete(job.id)
     }

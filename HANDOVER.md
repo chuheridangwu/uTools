@@ -800,6 +800,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **M3U8(本地 HLS)**:新增 `src/utils/localHls.ts`。从所选文件夹的全部文件中按相对路径解析 m3u8 引用的切片 / 密钥(`EXT-X-KEY`)/ 初始化分片(`EXT-X-MAP`),支持 `../`、URL 编码、主播放列表自动取第一个本地变体;把引用改写为扁平文件名后写入 ffmpeg 虚拟文件系统,由 HLS demuxer(`-allowed_extensions ALL -protocol_whitelist file,crypto,data`)转码为 MP4。找不到本地切片、引用网络地址、循环引用或切片总大小超过 500MB 时给出明确提示并中止;切片文件不再作为媒体卡片显示,但会保留在 `allFiles` 索引中供 m3u8 使用。
 - **验证**:`type-check` 0 错误、`npm run build` 通过;Node 直接导入 `localHls.ts` 验证了普通媒体列表、主播放列表跳转、密钥与中文/编码文件名、`../` 相对路径、缺失切片报错;同步更新工具元数据与 README。
 
+### 2026-12-21 · 本地媒体浏览器接入本地引擎（大文件 RMVB / FLV / AVI）
+
+- **背景**:wasm 版受 500MB 上限限制且整块读入内存;把「本地媒体浏览器」接入已有 `helper/server.mjs`(本机 ffmpeg),大文件不再报超过 500MB。
+- **助手端**:`helper/server.mjs` 升到 `1.1.0`;转码选项新增 `preview: true`,结果只留在任务临时目录供预览,不写入 `OUTPUT_DIR`;`publicJob` 在结果可用时返回 `streamPath`(任务专属随机 `streamKey`);新增 `GET / HEAD /api/jobs/:id/stream?key=...`,支持 HTTP Range / 206 供 `<video>` 直接流式播放和拖动,结果可直接来自 `preview` 任务;`DELETE` 任务无论完成与否都会清理任务目录(普通任务成品在 `OUTPUT_DIR` 不受影响);预览任务过期清理延长到 12 小时;`localVideoEngine.ts` 的 `uploadLocalInput` 改用 XHR 并支持 `onProgress` 回调,新增 `resolveLocalStreamUrl()`。
+- **前端**:`LocalMedia.vue` 增加本地引擎检测 / 配对 / 断开状态与弹窗(与视频工具箱共用 `utools_local_video_token`)。引擎已连接且播放 RMVB / FLV / AVI 时优先走本机助手:上传(显示进度)→ 轮询本机 ffmpeg 转码进度 → 直接把 `streamPath` 交给 `<video>` 播放(不下载成品到下载目录,也不把结果读入浏览器内存);转码结果缓存改为 `blob` / `stream` 两种条目,流缓存按 LRU 淘汰、切换文件夹 / 卸载时 `DELETE` 清理任务,首次播放成功后用跨域流截帧补缩略图。本地引擎不可用或 401 时,≤500MB 回退到 wasm 并重新配对;超过 500MB 且未连接时按「未检测 / 待配对」给出对应提示。M3U8 因需多切片暂只走 wasm。
+- **验证**(macOS + ffmpeg 9.0.1):生成真实 RMVB(rv20 + real_144)实测 preview 任务:上传 → 转码 → `streamPath` 完整 200 / Range 206 / HEAD 200、错误 key 404、`DELETE` 后任务与流 404、`OUTPUT_DIR` 无产物、普通非 preview 任务仍保存到 `OUTPUT_DIR`。Headless Chrome 打开 `/local-media` 实测:配对令牌后顶部显示「本地引擎已连接」,注入 60KB RMVB → 上传转码 → `<video>` 加载 (readyState 4 / 2s / 320×240) 并播放、首次成功后用跨域流补出缩略图、关闭后再次点击命中流缓存直接播放、`OUTPUT_DIR` 保持为空、控制台 0 error。`npm run type-check` 0 错误、`npm run verify` 通过(同步更新 `helper/README.md`、README 与工具元数据)。
+
 ---
 
 ## 9. 下次接手推荐动作

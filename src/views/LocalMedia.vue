@@ -1284,12 +1284,17 @@ onBeforeUnmount(() => {
       <div class="helper-help">
         <p>
           本地引擎是一个零依赖的 Node 小程序，用你电脑上的 <b>ffmpeg</b> 转码 RMVB / FLV / AVI 等大文件，
-          适合 500MB 以上、浏览器内解码容易内存不足的视频。文件只在本机流转，预览结果仅临时存放，不会保存到下载目录。
+          适合 500MB 以上、浏览器内解码容易内存不足的视频。文件只在本机流转，预览结果只临时保存在系统临时目录的
+          <code>utools-video-&lt;任务id&gt;/output.mp4</code>，缓存清理后自动删除，不会保存到下载目录。
         </p>
         <ol>
           <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>
-          <li>在本项目目录运行 <code>npm run helper</code>，或直接运行 <code>node helper/server.mjs</code>。</li>
-          <li>把终端打印的「配对令牌」粘贴到下面，点「连接」。</li>
+          <li>
+            推荐一次性安装登录自启：在项目目录运行 <code>npm run helper:install</code>
+            （macOS 可双击 <code>helper/install-mac.command</code>，Windows 可双击 <code>helper\install-windows.bat</code>），
+            之后登录自动在后台启动，无需每次打开终端；临时使用也可运行 <code>npm run helper</code>。
+          </li>
+          <li>把打印的「配对令牌」粘贴到下面，点「连接」（同一浏览器只需配对一次）。</li>
         </ol>
         <el-input
           v-model="helperToken"

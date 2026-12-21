@@ -1331,8 +1331,12 @@ onBeforeUnmount(() => {
         </p>
         <ol>
           <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>
-          <li>在本项目目录运行 <code>npm run helper</code>，或直接运行 <code>node helper/server.mjs</code>。</li>
-          <li>把终端打印的「配对令牌」粘贴到下面，点「连接」。</li>
+          <li>
+            推荐一次性安装登录自启：在项目目录运行 <code>npm run helper:install</code>
+            （macOS 可双击 <code>helper/install-mac.command</code>，Windows 可双击 <code>helper\install-windows.bat</code>），
+            之后登录自动在后台启动，无需每次打开终端；临时使用也可运行 <code>npm run helper</code>。
+          </li>
+          <li>把打印的「配对令牌」粘贴到下面，点「连接」（同一浏览器只需配对一次）。</li>
         </ol>
         <el-input
           v-model="helperToken"

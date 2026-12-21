@@ -107,6 +107,12 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 ### 3.3 最近一次交付
 
+**2026-12-21 本地媒体浏览器接入本地引擎 + 助手一键登录自启**:
+- **大文件转码**:`LocalMedia.vue` 增加本地引擎检测 / 配对 / 断开(复用 `utools_local_video_token`)；已连接时 RMVB / FLV / AVI 优先走本机 ffmpeg,上传与转码显示进度,结果通过新增的 `GET /api/jobs/:id/stream?key=...`(Range / 206、HEAD)直接给 `<video>` 播放,不读入浏览器内存;结果缓存分 `blob` / `stream` 两种,流缓存按 LRU 淘汰并在重选文件夹 / 卸载 / 断开时 `DELETE` 清理任务。未连接或 401 时 ≤500MB 回退 wasm,>500MB 按「未检测 / 待配对」提示;M3U8 仍只走 wasm。
+- **预览结果位置**:`preview: true` 的转码成品留在系统临时目录 `utools-video-<任务 id>/output.mp4`(macOS 通常在 `/var/folders/.../T/`,Windows 在 `%TEMP%`),**不会写入下载目录**;不提供下载成品入口,「下载」按钮仍下载原文件。重选文件夹 / 离开页面 / 缓存淘汰 / `DELETE` / 12 小时过期自动清理。
+- **一键启动 / 登录自启**:新增 `helper/install.mjs` 与 `npm run helper:install|uninstall|status`。macOS 写 `~/Library/LaunchAgents/com.utools.video-helper.plist`(RunAtLoad + KeepAlive,日志 `~/.utools-video-helper/helper.log`),Linux 写 systemd 用户服务,Windows 写当前用户「启动」文件夹 vbs;已手动运行 `npm run helper` 时自动停掉同仓库进程交给后台服务接管。新增双击脚本 `helper/install-mac.command`、`helper/uninstall-mac.command`、`helper/install-windows.bat`、`helper/uninstall-windows.bat`;`npm run helper` 在助手已运行时提示「已在运行」并打印磁盘令牌,不再报端口占用。
+- **验证**(macOS + ffmpeg 9.0.1):真实 RMVB(rv20 + real_144)实测 preview 任务流式播放 / Range / 清理,Headless Chrome 端到端播放与缩略图正常、`OUTPUT_DIR` 保持为空;登录自启实测卸载停服并删 plist、全新安装约 1 秒内上线、`status` 在线、前台重复启动不产生重复进程、手动助手 → 一键安装约 4 秒切换为 LaunchAgent;`npm run type-check` 0 错误、`npm run verify` 通过。
+
 **2026-12-11 视频工具箱增加「本地引擎」(A 方案,大文件)**(`helper/server.mjs` / `src/utils/localVideoEngine.ts` / `views/VideoToolkit.vue`):
 - **背景**:wasm 版 `writeFile` / `readFile` 会把整个视频读进内存,2GB 级文件不可行。新增零依赖 Node 助手,浏览器通过 `http://127.0.0.1:47821` 与它通信,由助手 `spawn` 本机 `ffmpeg` / `ffprobe` 落盘处理;页面不直接执行命令。
 - **任务式 API**:`POST /api/jobs` 建任务 → `PUT /api/jobs/:id/files/:index` 逐个上传 → `POST /api/jobs/:id/run` → `GET /api/jobs/:id` 轮询(解析 ffmpeg `-progress pipe:1 -nostats` 的 `out_time_us`)→ 成品写入系统下载目录(`OUTPUT_DIR` 可改)。支持 `DELETE /api/jobs/:id` 取消(结束 ffmpeg 并清理临时文件)、`GET .../result` 小文件预览、`POST /api/reveal` 打开所在文件夹。
@@ -806,6 +812,14 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **助手端**:`helper/server.mjs` 升到 `1.1.0`;转码选项新增 `preview: true`,结果只留在任务临时目录供预览,不写入 `OUTPUT_DIR`;`publicJob` 在结果可用时返回 `streamPath`(任务专属随机 `streamKey`);新增 `GET / HEAD /api/jobs/:id/stream?key=...`,支持 HTTP Range / 206 供 `<video>` 直接流式播放和拖动,结果可直接来自 `preview` 任务;`DELETE` 任务无论完成与否都会清理任务目录(普通任务成品在 `OUTPUT_DIR` 不受影响);预览任务过期清理延长到 12 小时;`localVideoEngine.ts` 的 `uploadLocalInput` 改用 XHR 并支持 `onProgress` 回调,新增 `resolveLocalStreamUrl()`。
 - **前端**:`LocalMedia.vue` 增加本地引擎检测 / 配对 / 断开状态与弹窗(与视频工具箱共用 `utools_local_video_token`)。引擎已连接且播放 RMVB / FLV / AVI 时优先走本机助手:上传(显示进度)→ 轮询本机 ffmpeg 转码进度 → 直接把 `streamPath` 交给 `<video>` 播放(不下载成品到下载目录,也不把结果读入浏览器内存);转码结果缓存改为 `blob` / `stream` 两种条目,流缓存按 LRU 淘汰、切换文件夹 / 卸载时 `DELETE` 清理任务,首次播放成功后用跨域流截帧补缩略图。本地引擎不可用或 401 时,≤500MB 回退到 wasm 并重新配对;超过 500MB 且未连接时按「未检测 / 待配对」给出对应提示。M3U8 因需多切片暂只走 wasm。
 - **验证**(macOS + ffmpeg 9.0.1):生成真实 RMVB(rv20 + real_144)实测 preview 任务:上传 → 转码 → `streamPath` 完整 200 / Range 206 / HEAD 200、错误 key 404、`DELETE` 后任务与流 404、`OUTPUT_DIR` 无产物、普通非 preview 任务仍保存到 `OUTPUT_DIR`。Headless Chrome 打开 `/local-media` 实测:配对令牌后顶部显示「本地引擎已连接」,注入 60KB RMVB → 上传转码 → `<video>` 加载 (readyState 4 / 2s / 320×240) 并播放、首次成功后用跨域流补出缩略图、关闭后再次点击命中流缓存直接播放、`OUTPUT_DIR` 保持为空、控制台 0 error。`npm run type-check` 0 错误、`npm run verify` 通过(同步更新 `helper/README.md`、README 与工具元数据)。
+
+### 2026-12-21 · 本地助手一键启动 / 登录自启（无需每次打开终端）
+
+- **背景**:用户反馈每次手动开终端找 `npm run helper` 太麻烦，并询问转码后的视频放在哪里。
+- **转码结果位置**:本地媒体浏览器走本机助手时使用 `preview: true`，成品只在系统临时目录 `utools-video-<任务 id>/output.mp4`(macOS 通常在 `/var/folders/.../T/`，Windows 在 `%TEMP%`)供 `<video>` 流式播放，不写入 `OUTPUT_DIR` / 下载目录；重选文件夹、离开页面、缓存淘汰、`DELETE` 或 12 小时过期自动清理。「下载」按钮仍下载原始文件。
+- **一键启动 / 自启**:新增 `helper/install.mjs`（零依赖 Node）与脚本 `npm run helper:install` / `helper:uninstall` / `helper:status`。macOS 安装到 `~/Library/LaunchAgents/com.utools.video-helper.plist`（RunAtLoad + KeepAlive，日志 `~/.utools-video-helper/helper.log`），Linux 安装 systemd 用户服务，Windows 写入当前用户「启动」文件夹 vbs；安装后立即后台启动，若之前手动运行同仓库的 `npm run helper` 会先停掉再交给服务接管。新增双击脚本 `helper/install-mac.command`、`helper/uninstall-mac.command`、`helper/install-windows.bat`、`helper/uninstall-windows.bat`。
+- **重复启动处理**:`helper/server.mjs` 监听端口报 `EADDRINUSE` 时先探测 47821 上的既有助手，若是本助手则打印「已在运行」和磁盘令牌并正常退出；两个页面的「连接本地引擎」弹窗步骤同步更新为推荐一次性安装自启，并标注预览临时目录。
+- **验证**(macOS + ffmpeg 9.0.1):`helper:uninstall` 停掉 LaunchAgent 且 plist 删除；全新 `helper:install` 约 0.9 秒上线、`status` 显示在线 v1.1.0 / 自启已安装 / 令牌；助手运行中再执行 `npm run helper` 只提示「已在运行」且无重复进程；手动后台启动助手后再 `helper:install` 约 4 秒切换为 LaunchAgent；`node --check`、`npm run type-check` 0 错误、`npm run verify` 通过。
 
 ---
 

@@ -56,6 +56,15 @@ function loadToken() {
     return randomBytes(18).toString('base64url')
   }
 }
+function readTokenFromDisk() {
+  const file = join(CONFIG_DIR, 'token')
+  try {
+    return existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+  } catch {
+    return ''
+  }
+}
+
 const TOKEN = loadToken()
 const TOKEN_BUF = Buffer.from(TOKEN)
 try {
@@ -832,7 +841,21 @@ server.listen(PORT, '127.0.0.1', () => {
   }
 })
 
-server.on('error', (err) => {
+server.on('error', async (err) => {
+  if (err?.code === 'EADDRINUSE') {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/health`)
+      const health = await res.json()
+      if (health?.ok && health?.app === 'utools-video-helper') {
+        console.log('本地助手已在运行，无需重复启动。')
+        console.log(`配对令牌：${readTokenFromDisk() || TOKEN}`)
+        process.exit(0)
+        return
+      }
+    } catch {
+      /* 端口被其他程序占用，继续按普通错误处理 */
+    }
+  }
   console.error(`启动失败：${err.message}`)
   process.exit(1)
 })

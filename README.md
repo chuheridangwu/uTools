@@ -15,7 +15,10 @@ npm run build      # 类型检查 + 生产构建,产物在 dist/
 npm run type-check # 仅类型检查(vue-tsc --noEmit)
 npm run verify     # build + 产物自检(入口 / manifest / sw.js / 图标 / 资源)
 npm run preview    # 本地预览构建产物
-npm run helper     # 可选:启动视频工具箱的本地 ffmpeg 助手(处理大文件)
+npm run helper     # 可选:前台启动视频工具箱/媒体浏览器的本地 ffmpeg 助手(处理大文件)
+npm run helper:install   # 一次性安装:让本地助手登录后自动在后台启动(无需每次开终端)
+npm run helper:status    # 查看助手是否在线、自启是否已安装
+npm run helper:uninstall # 取消登录自启
 ```
 
 Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动化测试,改动后的校验方式是 `type-check` + `build`,再到浏览器里实际操作一遍;发版前建议直接跑 `npm run verify`。
@@ -106,7 +109,9 @@ brew install ffmpeg     # macOS;Windows 请下载静态版并把 bin 加入 PATH
 npm run helper          # 或直接 node helper/server.mjs
 ```
 
-终端会打印监听地址 `http://127.0.0.1:47821` 和配对令牌。打开「视频工具箱 → 连接本地引擎」或「本地媒体浏览器 → 连接本地引擎」粘贴令牌即可。文件只通过 loopback 在本机流转,不经过互联网;视频工具箱的成品保存到系统下载目录(可用 `OUTPUT_DIR` 修改),大文件结果不会回传到浏览器;本地媒体浏览器的大文件(RMVB / FLV / AVI)转码结果只临时存放在任务目录供播放器流式读取,不保存到下载目录。未启动助手时页面会自动回退到浏览器内解码,功能不受影响(本地媒体浏览器仍受 500MB 上限限制)。接口、安全说明与跨平台启动脚本见 `helper/README.md`。
+终端会打印监听地址 `http://127.0.0.1:47821` 和配对令牌。打开「视频工具箱 → 连接本地引擎」或「本地媒体浏览器 → 连接本地引擎」粘贴令牌即可。文件只通过 loopback 在本机流转,不经过互联网;视频工具箱的成品保存到系统下载目录(可用 `OUTPUT_DIR` 修改),大文件结果不会回传到浏览器;本地媒体浏览器的大文件(RMVB / FLV / AVI)转码结果只临时存放在系统临时目录的 `utools-video-<任务 id>/output.mp4`(macOS 通常在 `/var/folders/.../T/` 下,Windows 在 `%TEMP%` 下)供播放器流式读取,不会保存到下载目录(重新选择文件夹、离开页面、缓存淘汰或 12 小时过期会自动清理)。未启动助手时页面会自动回退到浏览器内解码,功能不受影响(本地媒体浏览器仍受 500MB 上限限制)。
+
+每次手动开终端比较麻烦时,运行一次 `npm run helper:install`(macOS 也可双击 `helper/install-mac.command`,Windows 可双击 `helper\install-windows.bat`)安装为当前用户的登录自启服务:立即在后台启动,以后登录自动运行,网页会直接检测到本地引擎;`npm run helper:status` 可查看状态,`npm run helper:uninstall` 取消自启。浏览器出于安全限制不能直接执行本机命令,所以需要这一次性的安装。接口、安全说明与跨平台启动脚本见 `helper/README.md`。
 
 ## 技术要点
 

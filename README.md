@@ -90,7 +90,7 @@ Node 版本要求 `^20.19.0 || >=22.12.0`(Vite 7 的要求)。项目没有自动
 | 一言卡片 | `v1.hitokoto.cn` | 获取一句话 |
 | Whois 查询 | `rdap.org` | 域名 / IP 注册信息 |
 | 局域网文件直传 | `broker.emqx.io`(MQTT 信令)+ Google / Cloudflare STUN | 只交换信令,文件走 WebRTC 点对点,不经服务器中转 |
-| 视频工具箱 | `cdn.jsdelivr.net` → `unpkg.com` | 首次使用下载约 31MB 的 ffmpeg 解码核心,之后缓存在本机;视频文件本身不上传。可选的本机助手通过 `127.0.0.1:47821` 调用系统 ffmpeg,同样不上传 |
+| 视频工具箱、本地媒体浏览器 | `cdn.jsdelivr.net` → `unpkg.com` | 首次使用下载约 31MB 的 ffmpeg 解码核心,之后缓存在本机;视频文件本身不上传。本地媒体浏览器仅在播放 RMVB 时下载同一核心并本地转码,其他格式与照片不经外部请求。视频工具箱可选的本机助手通过 `127.0.0.1:47821` 调用系统 ffmpeg,同样不上传 |
 | API 测试器、WebSocket 在线测试 | 用户指定的地址 | 默认分别是 `httpbin.org`、`ws.postman-echo.com` |
 | EXIF 查看 | 高德地图、Google 地图 | 仅在点击「高德地图打开 / Google Maps」链接时跳转 |
 | 云同步 | Supabase | 仅在配置并登录后 |

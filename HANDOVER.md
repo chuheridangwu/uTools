@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-12-11** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-21** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -786,6 +786,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **已知限制**:纯前端单线程,大文件(>500MB)可能内存不足,界面已有提示;`-c copy` 仅适用于源编码能被 MP4 承载的情况(界面注明)。
 - **本地引擎(A 方案,2026-12-11 补充)**:新增 `helper/server.mjs`(零依赖 Node,监听 `127.0.0.1:47821`)与 `src/utils/localVideoEngine.ts`。页面探测 `/api/health` 并用 `x-helper-token` 调 `/api/ping`;本地可用时转码 / 拼接改为「建任务 → 上传 → run → 轮询 → 成品落盘」,由助手调用系统 ffmpeg,绕开 wasm 的整块内存读写,目标支持 GB 级文件;成品保存到系统下载目录(≤150MB 才取回预览),支持取消与「打开所在文件夹」。令牌自动生成到 `~/.utools-video-helper/token`(可用 `HELPER_TOKEN` 覆盖),`/api/reveal` 只允许输出目录内文件,Host 头校验降低 DNS rebinding 风险。新增 `npm run helper`、mac / Windows 双击启动脚本与 `helper/README.md`;未启动助手时自动回退原 wasm 模式。
 - **本地引擎实测**(macOS + ffmpeg 9.0.1):缺 / 错令牌 401、640×360 → 720p 转码、640×360 + 320×240 拼接 4s、运行到 23% 时 DELETE 取消且 ffmpeg 进程消失、`/api/reveal` 越界拒绝;浏览器实测本地转码 / 拼接、错误令牌提示待配对、杀助手后 wasm 回退转码正常;`type-check` 0 错误、`build` / `verify` 通过。
+
+### 2026-12-21 · 本地媒体浏览器支持 RMVB
+
+- **RMVB 播放**:`LocalMedia.vue` 的 `VIDEO_EXTS` 加入 `rmvb`;由于浏览器无法直接解码 RealVideo,点击 RMVB 时用 ffmpeg.wasm 在本地重新编码为 MP4(H.264 / AAC,`veryfast` + CRF 23 + `+faststart`)再交给 `<video>` 播放,播放器内显示核心下载 / 转码进度与 ffmpeg 错误尾部;单文件上限沿用 500MB(超出提示用视频工具箱本地引擎或本地播放器)。
+- **缩略图与缓存**:RMVB 的缩略图无法用 `<video>` 直接截帧,首次转码播放成功后从转码结果补截;转码结果按路径做 LRU 缓存(最多 3 个 / 约 800MB),播放列表内来回切换不必重复转码;切换文件 / 关闭播放器 / 重选文件夹会取消进行中的转码并释放 Worker 与 Object URL。播放器「下载」改为始终下载原始文件,避免把转码后的 MP4 存成 `.rmvb`。
+- **公共加载器**:把 ffmpeg.wasm 的 CDN 下载 + Cache Storage + 实例管理抽到 `src/utils/ffmpegCore.ts`,视频工具箱与本地媒体浏览器共用同一份核心缓存;取消加载 / 转码时统一 `terminateFFmpeg()`,避免遗留 Worker。
+- **验证**:`type-check` 0 错误、`npm run build` 通过;同步更新工具元数据、README 外部请求说明。
 
 ---
 

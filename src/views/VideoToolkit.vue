@@ -18,6 +18,7 @@ import ToolPage from '@/components/ToolPage.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import { baseName, downloadBlob, formatSize } from '@/utils/common'
 import { useTaskProgress } from '@/utils/taskProgress'
+import { loadFFmpeg, terminateFFmpeg } from '@/utils/ffmpegCore'
 import {
   HelperAuthError,
   cancelLocalJob,
@@ -209,161 +210,48 @@ async function applyLocalResult(job: LocalJob) {
 /* ====================================================================== *
  * ffmpeg.wasm 核心:懒加载 + CDN + Cache Storage
  * ====================================================================== */
-const CORE_VERSION = '0.12.10'
-const CORE_BASES = [
-  `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
-  `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
-]
-const CORE_CACHE = 'utools-ffmpeg-core-v1'
-const CORE_APPROX = 31 * 1024 * 1024
-
 const ffmpegRef = shallowRef<FFmpegInstance | null>(null)
-let ffmpegPromise: Promise<FFmpegInstance> | null = null
 const coreState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const coreDetail = ref('')
 const logTail = ref('')
 
-/** 从 Cache Storage 取已经下载过的核心 */
-async function cacheGet(url: string): Promise<Blob | null> {
-  try {
-    if (typeof caches === 'undefined') return null
-    const cache = await caches.open(CORE_CACHE)
-    const hit = await cache.match(url)
-    return hit ? await hit.blob() : null
-  } catch {
-    return null
-  }
-}
-
-async function cachePut(url: string, blob: Blob) {
-  try {
-    if (typeof caches === 'undefined') return
-    const cache = await caches.open(CORE_CACHE)
-    await cache.put(url, new Response(blob, { headers: { 'Content-Type': blob.type } }))
-  } catch {
-    /* 隐私模式 / 配额不足时忽略,下次重新下载 */
-  }
-}
-
-/** 带进度下载一个核心文件 */
-async function fetchBlob(
-  url: string,
-  type: string,
-  onProgress: (loaded: number, total: number) => void,
-): Promise<Blob> {
-  const res = await fetch(url, { mode: 'cors' })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const total = Number(res.headers.get('content-length') ?? 0)
-  if (!res.body) {
-    const blob = await res.blob()
-    onProgress(blob.size, blob.size)
-    return blob
-  }
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
-  let loaded = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      loaded += value.length
-      onProgress(loaded, total)
-    }
-  }
-  return new Blob(chunks as unknown as BlobPart[], { type })
-}
-
-/** 依次尝试 CDN,成功返回 Blob URL;已缓存则直接复用 */
-async function loadCoreAsset(
-  file: 'ffmpeg-core.js' | 'ffmpeg-core.wasm',
-  type: string,
-  onProgress: (loaded: number, total: number) => void,
-): Promise<string> {
-  let lastError: unknown = null
-  for (const base of CORE_BASES) {
-    const url = `${base}/${file}`
-    let blob = await cacheGet(url)
-    if (blob) {
-      onProgress(blob.size, blob.size)
-    } else {
-      try {
-        blob = await fetchBlob(url, type, onProgress)
-        await cachePut(url, blob)
-      } catch (err) {
-        lastError = err
-        continue
-      }
-    }
-    return URL.createObjectURL(blob)
-  }
-  throw new Error(`解码核心下载失败${lastError ? `:${(lastError as Error).message}` : ''}`)
-}
-
-/** 创建 / 复用 ffmpeg 实例 */
+/** 创建 / 复用 ffmpeg 实例(核心下载与缓存由 ffmpegCore 统一处理) */
 async function ensureFFmpeg(): Promise<FFmpegInstance> {
   if (ffmpegRef.value) return ffmpegRef.value
-  if (ffmpegPromise) return ffmpegPromise
 
-  ffmpegPromise = (async () => {
-    coreState.value = 'loading'
-    coreDetail.value = '正在加载 ffmpeg 模块…'
-    task.begin('准备视频解码核心', true)
-    try {
-      const { FFmpeg } = await import('@ffmpeg/ffmpeg')
-      const ff = new FFmpeg()
-
-      ff.on('log', ({ message }) => pushLog(message))
-      ff.on('progress', ({ progress: p }) => {
+  coreState.value = 'loading'
+  coreDetail.value = '正在加载 ffmpeg 模块…'
+  task.begin('准备视频解码核心', true)
+  try {
+    const ff = await loadFFmpeg({
+      onLog: (message) => pushLog(message),
+      onProgress: (p) => {
         if (busyKind.value !== 'transcode' && busyKind.value !== 'concat') return
         const pct = Math.max(0, Math.min(99, Math.round((Number.isFinite(p) ? p : 0) * 100)))
         progress.value = Math.max(progress.value, pct)
         task.update(progress.value, 100, stage.value)
-      })
+      },
+      onDetail: (detail) => {
+        coreDetail.value = detail
+        task.setDetail(detail)
+      },
+    })
 
-      let loadedBytes = 0
-      const report = (loaded: number, total: number) => {
-        loadedBytes = Math.max(loadedBytes, loaded)
-        const totalText = total > 0 ? formatSize(total) : `约 ${formatSize(CORE_APPROX)}`
-        coreDetail.value = `解码核心 ${formatSize(loadedBytes)} / ${totalText}`
-        task.setDetail(coreDetail.value)
-      }
-
-      coreDetail.value = '正在下载 ffmpeg-core.js…'
-      task.setDetail(coreDetail.value)
-      const coreURL = await loadCoreAsset('ffmpeg-core.js', 'text/javascript', report)
-
-      coreDetail.value = '正在下载 ffmpeg-core.wasm…'
-      task.setDetail(coreDetail.value)
-      const wasmURL = await loadCoreAsset('ffmpeg-core.wasm', 'application/wasm', report)
-
-      coreDetail.value = '正在初始化 WebAssembly…'
-      task.setDetail(coreDetail.value)
-      await ff.load({ coreURL, wasmURL })
-
-      if (cancelRequested) {
-        try {
-          ff.terminate()
-        } catch {
-          /* ignore */
-        }
-        throw new Error('已取消')
-      }
-
-      ffmpegRef.value = ff
-      coreState.value = 'ready'
-      coreDetail.value = '解码核心已就绪'
-      task.finish()
-      return ff
-    } catch (err) {
-      coreState.value = 'error'
-      ffmpegPromise = null
-      task.finish()
-      throw err
+    if (cancelRequested) {
+      terminateFFmpeg()
+      throw new Error('已取消')
     }
-  })()
 
-  return ffmpegPromise
+    ffmpegRef.value = ff
+    coreState.value = 'ready'
+    coreDetail.value = '解码核心已就绪'
+    task.finish()
+    return ff
+  } catch (err) {
+    coreState.value = 'error'
+    task.finish()
+    throw err
+  }
 }
 
 async function cancelWork() {
@@ -374,16 +262,8 @@ async function cancelWork() {
   }
   localAbort?.abort()
   localAbort = null
-  const ff = ffmpegRef.value
-  if (ff) {
-    try {
-      ff.terminate()
-    } catch {
-      /* 已终止 */
-    }
-  }
+  terminateFFmpeg()
   ffmpegRef.value = null
-  ffmpegPromise = null
   coreState.value = 'idle'
   busy.value = false
   busyKind.value = ''
@@ -1108,14 +988,8 @@ onBeforeUnmount(() => {
   resetOutput()
   localAbort?.abort()
   if (activeJobId.value) void cancelLocalJob(activeJobId.value)
-  const ff = ffmpegRef.value
-  if (ff) {
-    try {
-      ff.terminate()
-    } catch {
-      /* ignore */
-    }
-  }
+  terminateFFmpeg()
+  ffmpegRef.value = null
 })
 </script>
 

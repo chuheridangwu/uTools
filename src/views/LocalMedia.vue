@@ -6,11 +6,13 @@
  *  - 音频:mp3 / m4a,独立播放器 + 连续播放列表
  *  - 照片:JPEG / JPG / PNG / WebP / HEIC / HEIF,支持大图查看与左右切换;
  *    HEIC/HEIF 浏览器普遍无法直接解码,由 heic2any 在本地转码后展示
+ *  - RMVB:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 在本地转码为 MP4
  *  - 面包屑导航、当前目录搜索、类型筛选与排序
  * 所有文件仅通过内存中的 Object URL 访问。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import type { LogEvent, ProgressEvent } from '@ffmpeg/ffmpeg'
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,11 +29,20 @@ import {
 } from '@element-plus/icons-vue'
 import ToolPage from '@/components/ToolPage.vue'
 import { formatSize } from '@/utils/common'
+import { loadFFmpeg, terminateFFmpeg } from '@/utils/ffmpegCore'
+import type { FFmpegInstance } from '@/utils/ffmpegCore'
 
 /** 允许的照片扩展名(按需求限定) */
 const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']
-/** 常见视频扩展名(能否播放取决于浏览器解码能力) */
-const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'wmv', 'flv']
+/** 常见视频扩展名(能否直接播放取决于浏览器解码能力) */
+const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv', 'avi', 'wmv', 'flv', 'rmvb']
+/** 浏览器无法直接解码，需先在本地转码为 MP4 的格式 */
+const TRANSCODE_EXTS = ['rmvb']
+/** 浏览器内转码的体积上限（与视频工具箱保持一致） */
+const MAX_TRANSCODE_SIZE = 500 * 1024 * 1024
+/** 转码结果缓存：方便播放列表内来回切换，同时限制内存占用 */
+const MAX_TRANSCODE_CACHE_ITEMS = 3
+const MAX_TRANSCODE_CACHE_BYTES = 800 * 1024 * 1024
 /** 音频扩展名(按需求限定) */
 const AUDIO_EXTS = ['mp3', 'm4a']
 const HEIC_EXTS = ['heic', 'heif']
@@ -66,6 +77,16 @@ const playlist = ref<MediaItem[]>([])
 const videoUrl = ref('')
 const playerError = ref('')
 const showPlaylist = ref(true)
+const transcoding = ref(false)
+const transcodeProgress = ref(0)
+const transcodeDetail = ref('')
+
+interface TranscodeCacheEntry {
+  blob: Blob
+  size: number
+}
+const transcodeCache = new Map<string, TranscodeCacheEntry>()
+let transcodeToken = 0
 
 const audioOpen = ref(false)
 const audioIndex = ref(0)
@@ -86,6 +107,36 @@ function track(url: string): string {
 function revokeAll() {
   urls.forEach((u) => URL.revokeObjectURL(u))
   urls.clear()
+  transcodeCache.clear()
+}
+
+function needsTranscode(item: MediaItem): boolean {
+  return TRANSCODE_EXTS.includes(item.ext)
+}
+
+function getCachedTranscode(path: string): TranscodeCacheEntry | undefined {
+  const entry = transcodeCache.get(path)
+  if (!entry) return undefined
+  // 最近使用移到末尾，淘汰时从队首开始
+  transcodeCache.delete(path)
+  transcodeCache.set(path, entry)
+  return entry
+}
+
+function putCachedTranscode(path: string, blob: Blob) {
+  transcodeCache.set(path, { blob, size: blob.size })
+  let totalBytes = 0
+  for (const entry of transcodeCache.values()) totalBytes += entry.size
+  while (
+    transcodeCache.size > MAX_TRANSCODE_CACHE_ITEMS ||
+    (totalBytes > MAX_TRANSCODE_CACHE_BYTES && transcodeCache.size > 1)
+  ) {
+    const oldest = transcodeCache.keys().next().value as string | undefined
+    if (!oldest || oldest === path) break
+    const entry = transcodeCache.get(oldest)
+    transcodeCache.delete(oldest)
+    if (entry) totalBytes -= entry.size
+  }
 }
 
 /* --------------------------- 并发控制 --------------------------- */
@@ -213,6 +264,9 @@ async function prepareThumb(item: MediaItem): Promise<void> {
         item.thumb = track(URL.createObjectURL(item.file))
       }
       item.thumbState = 'done'
+    } else if (needsTranscode(item)) {
+      // RMVB 无法由浏览器直接解码取帧，等首次转码播放后再补缩略图
+      item.thumbState = 'done'
     } else {
       const url = await videoLimit(() => makeVideoThumb(item.file))
       if (disposed) return
@@ -225,7 +279,7 @@ async function prepareThumb(item: MediaItem): Promise<void> {
 }
 
 /** 截取视频开头附近的一帧作为缩略图 */
-function makeVideoThumb(file: File): Promise<string> {
+function makeVideoThumb(file: Blob): Promise<string> {
   return new Promise((resolve) => {
     const video = document.createElement('video')
     const src = URL.createObjectURL(file)
@@ -282,6 +336,7 @@ async function onPick(e: Event) {
   input.value = ''
   if (!picked.length) return
 
+  cancelTranscode()
   revokeAll()
   disposed = false
   lightboxIndex.value = -1
@@ -384,13 +439,144 @@ function openVideo(item: MediaItem) {
   ensureThumbs(playlist.value)
 }
 
+function cancelTranscode() {
+  transcodeToken++
+  if (transcoding.value) terminateFFmpeg()
+  transcoding.value = false
+  transcodeProgress.value = 0
+  transcodeDetail.value = ''
+}
+
+async function cleanupFFmpegFiles(ff: FFmpegInstance, names: string[]) {
+  for (const name of names) {
+    await ff.deleteFile(name).catch(() => undefined)
+  }
+}
+
+/** 用 ffmpeg.wasm 把 RMVB 重新编码为浏览器可播放的 MP4(H.264/AAC) */
+async function transcodeForPlayback(item: MediaItem, token: number) {
+  if (item.size > MAX_TRANSCODE_SIZE) {
+    playerError.value = `该 RMVB 文件超过 ${formatSize(MAX_TRANSCODE_SIZE)}，浏览器内转码容易内存不足。可先用「视频工具箱」的本地引擎转成 MP4，或使用本地播放器。`
+    return
+  }
+  transcoding.value = true
+  transcodeProgress.value = 0
+  transcodeDetail.value = '准备解码核心…'
+  const inputName = 'input.rmvb'
+  const outputName = 'output.mp4'
+  let ff: FFmpegInstance | null = null
+  try {
+    ff = await loadFFmpeg({
+      onDetail: (detail) => {
+        if (token === transcodeToken) transcodeDetail.value = detail
+      },
+    })
+    if (token !== transcodeToken || !playerOpen.value) return
+
+    transcodeDetail.value = '写入 RMVB 文件…'
+    await cleanupFFmpegFiles(ff, [inputName, outputName])
+    await ff.writeFile(inputName, new Uint8Array(await item.file.arrayBuffer()))
+    if (token !== transcodeToken || !playerOpen.value) {
+      await cleanupFFmpegFiles(ff, [inputName, outputName])
+      return
+    }
+
+    transcodeDetail.value = '正在转码为 MP4…'
+    const logs: string[] = []
+    const onLog = (event: LogEvent) => {
+      logs.push(event.message)
+      if (logs.length > 80) logs.shift()
+    }
+    const onProgress = (event: ProgressEvent) => {
+      if (token !== transcodeToken) return
+      const pct = Math.max(0, Math.min(99, Math.round((Number.isFinite(event.progress) ? event.progress : 0) * 100)))
+      transcodeProgress.value = Math.max(transcodeProgress.value, pct)
+    }
+    ff.on('log', onLog)
+    ff.on('progress', onProgress)
+    let code = -1
+    try {
+      code = await ff.exec([
+        '-i', inputName,
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '23',
+        '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac',
+        '-b:a', '128k',
+        '-movflags', '+faststart',
+        outputName,
+      ])
+    } finally {
+      ff.off('log', onLog)
+      ff.off('progress', onProgress)
+    }
+    if (token !== transcodeToken || !playerOpen.value) {
+      await cleanupFFmpegFiles(ff, [inputName, outputName])
+      return
+    }
+    if (code !== 0) {
+      const tail = logs
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-5)
+        .join('\n')
+      throw new Error(`RMVB 转码失败（ffmpeg 返回 ${code}）${tail ? `\n${tail}` : ''}`)
+    }
+
+    const data = await ff.readFile(outputName)
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+    const blob = new Blob([bytes as unknown as BlobPart], { type: 'video/mp4' })
+    await cleanupFFmpegFiles(ff, [inputName, outputName])
+    if (token !== transcodeToken || !playerOpen.value) return
+
+    putCachedTranscode(item.path, blob)
+    videoUrl.value = track(URL.createObjectURL(blob))
+    transcodeProgress.value = 100
+    transcodeDetail.value = '完成'
+    transcoding.value = false
+
+    // 转码成功后顺手补上原本无法截取的缩略图
+    void makeVideoThumb(blob).then((thumbUrl) => {
+      if (!thumbUrl) return
+      if (disposed) {
+        URL.revokeObjectURL(thumbUrl)
+        urls.delete(thumbUrl)
+        return
+      }
+      item.thumb = thumbUrl
+      item.thumbState = 'done'
+    })
+  } catch (err) {
+    if (ff) await cleanupFFmpegFiles(ff, [inputName, outputName])
+    if (token !== transcodeToken) return
+    transcoding.value = false
+    playerError.value = (err as Error)?.message || 'RMVB 转码失败'
+  }
+}
+
 function playIndex(index: number) {
   const item = playlist.value[index]
   if (!item) return
+  cancelTranscode()
   playerIndex.value = index
   playerError.value = ''
   playerOpen.value = true
-  if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
+  if (videoUrl.value) {
+    URL.revokeObjectURL(videoUrl.value)
+    urls.delete(videoUrl.value)
+    videoUrl.value = ''
+  }
+  if (needsTranscode(item)) {
+    const cached = getCachedTranscode(item.path)
+    if (cached) {
+      videoUrl.value = track(URL.createObjectURL(cached.blob))
+      return
+    }
+    const token = transcodeToken
+    void transcodeForPlayback(item, token)
+    return
+  }
   videoUrl.value = track(URL.createObjectURL(item.file))
 }
 
@@ -399,6 +585,7 @@ function nextVideo() {
 }
 
 function closePlayer() {
+  cancelTranscode()
   if (videoUrl.value) {
     URL.revokeObjectURL(videoUrl.value)
     urls.delete(videoUrl.value)
@@ -414,11 +601,14 @@ function onVideoError() {
 
 function downloadCurrentVideo() {
   const item = currentVideo.value
-  if (!item || !videoUrl.value) return
+  if (!item) return
+  // 始终下载原始文件（RMVB 播放用的是转码后的临时 MP4）
+  const url = URL.createObjectURL(item.file)
   const a = document.createElement('a')
-  a.href = videoUrl.value
+  a.href = url
   a.download = item.name
   a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 /* --------------------------- 音频播放 --------------------------- */
@@ -483,6 +673,8 @@ onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('keydown', onKeydown)
+  cancelTranscode()
+  terminateFFmpeg()
   revokeAll()
 })
 </script>
@@ -492,7 +684,8 @@ onBeforeUnmount(() => {
     <template #title>本地媒体浏览器</template>
     <template #desc>
       选择一个本地文件夹,直接在浏览器中浏览照片、音频与视频(文件不会上传)。照片支持 JPEG / JPG / PNG / WebP / HEIC / HEIF,
-      HEIC/HEIF 会在本地转换为可显示格式;音频支持 MP3 / M4A;视频自动截帧缩略并可连续播放。
+      HEIC/HEIF 会在本地转换为可显示格式;音频支持 MP3 / M4A;视频自动截帧缩略并可连续播放,
+      RMVB 会在本地转码为 MP4 后播放。
     </template>
 
     <!-- 选择文件夹 -->
@@ -573,7 +766,7 @@ onBeforeUnmount(() => {
               </el-icon>
               <span v-if="m.thumbState === 'error'" class="badge-error">无法预览</span>
             </div>
-            <span class="badge">{{ m.kind === 'image' ? (m.ext === 'heic' || m.ext === 'heif' ? 'HEIC' : m.ext.toUpperCase()) : m.kind === 'audio' ? m.ext.toUpperCase() : 'VIDEO' }}</span>
+            <span class="badge">{{ m.kind === 'image' ? (m.ext === 'heic' || m.ext === 'heif' ? 'HEIC' : m.ext.toUpperCase()) : m.kind === 'audio' || needsTranscode(m) ? m.ext.toUpperCase() : 'VIDEO' }}</span>
           </div>
           <div class="meta">
             <div class="name" :title="m.name">{{ m.name }}</div>
@@ -620,6 +813,8 @@ onBeforeUnmount(() => {
         <div class="player">
           <div class="video-wrap">
             <video
+              v-if="videoUrl"
+              :key="videoUrl"
               :src="videoUrl"
               controls
               autoplay
@@ -627,7 +822,27 @@ onBeforeUnmount(() => {
               @error="onVideoError"
               @ended="nextVideo"
             />
-            <div v-if="playerError" class="video-error">{{ playerError }}</div>
+            <div v-else class="video-placeholder">
+              <template v-if="transcoding">
+                <el-icon class="is-loading" :size="30"><VideoCamera /></el-icon>
+                <p>正在本地转码 RMVB 以便播放… {{ transcodeProgress }}%</p>
+                <el-progress
+                  class="transcode-progress"
+                  :percentage="transcodeProgress"
+                  :stroke-width="6"
+                  :show-text="false"
+                />
+                <span>{{ transcodeDetail }}</span>
+              </template>
+              <template v-else-if="playerError">
+                <span class="video-error">{{ playerError }}</span>
+              </template>
+              <template v-else>
+                <el-icon :size="30"><VideoCamera /></el-icon>
+                <span>正在准备播放…</span>
+              </template>
+            </div>
+            <div v-if="playerError && videoUrl" class="video-error">{{ playerError }}</div>
             <div class="video-bar">
               <span class="cap-name">{{ currentVideo?.name }}</span>
               <div class="video-bar-actions">
@@ -997,9 +1212,41 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   outline: none;
 }
+.video-placeholder {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: #000;
+  border-radius: 6px;
+  color: rgb(255 255 255 / 72%);
+  font-size: 13px;
+  text-align: center;
+}
+.video-placeholder p {
+  margin: 0;
+  color: #fff;
+  font-size: 14px;
+}
+.video-placeholder span {
+  max-width: 82%;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.transcode-progress {
+  width: min(360px, 80%);
+}
+.transcode-progress :deep(.el-progress-bar__outer) {
+  background: rgb(255 255 255 / 18%);
+}
 .video-error {
   font-size: 12px;
   color: #fca5a5;
+  white-space: pre-wrap;
 }
 .video-bar {
   display: flex;

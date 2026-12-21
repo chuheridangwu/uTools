@@ -18,33 +18,24 @@ Windows：下载 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 或 [BtbN](http
 
 ## 启动
 
-最省事：安装为登录自启，以后无需打开终端（浏览器不能直接执行本机命令，所以需要一次性安装）：
+不会安装开机自启；只在需要时点击启动，用完重启电脑或手动结束进程即可。
+
+### 按需点击启动（推荐，无需终端）
+
+- **macOS**：双击 `helper/本地助手.app`（也可双击 `helper/start-mac.command`）。助手会在后台启动，配对令牌自动复制到剪贴板，右上角弹出通知；再次点击时如果已在运行，只会复制令牌，不会重复启动。
+- **Windows**：双击 `helper\start-windows.bat`，助手在后台启动，令牌复制到剪贴板。
+
+> macOS 的「本地助手.app」是仓库里的小启动器，可以拖到程序坞或替身到桌面；移动仓库后需要重新使用仓库内的启动器（应用按相对路径查找 `helper/server.mjs`）。
+
+### 终端启动（调试用，关闭终端即停止）
 
 ```bash
-# 在项目根目录运行一次
-npm run helper:install
-
-# 也可以直接双击
-# macOS:   helper/install-mac.command
-# Windows: helper\install-windows.bat
-```
-
-安装后助手会立即在后台启动，并在以后登录时自动运行。如果之前已经手动运行着 `npm run helper`，安装脚本会自动停掉它并切换为后台服务，不会重复占用端口。其他命令：
-
-```bash
-npm run helper:status      # 查看是否在线、自启是否已安装、配对令牌
-npm run helper:uninstall   # 取消登录自启
-# 取消自启也可双击：macOS helper/uninstall-mac.command，Windows helper\uninstall-windows.bat
-
-# 也可以前台临时运行（适合调试，关闭终端即停止）
 npm run helper
 # 或直接运行
 node helper/server.mjs
 ```
 
-- macOS 使用 `~/Library/LaunchAgents/com.utools.video-helper.plist`，日志在 `~/.utools-video-helper/helper.log`。
-- Linux 使用 systemd 用户服务 `~/.config/systemd/user/utools-video-helper.service`。
-- Windows 把启动脚本写入当前用户的「启动」文件夹。如果助手已在后台运行，`npm run helper` 会提示「已在运行」并给出配对令牌，不会重复启动。
+如果后台已经有一个助手在运行，再次执行 `npm run helper` 会提示「已在运行」并打印配对令牌，不会重复占用端口。日志在 `~/.utools-video-helper/helper.log`（Windows 也可查看启动器所在目录的终端输出）。
 
 启动后终端会打印：
 

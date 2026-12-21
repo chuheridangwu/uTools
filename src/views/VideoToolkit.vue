@@ -1332,9 +1332,9 @@ onBeforeUnmount(() => {
         <ol>
           <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>
           <li>
-            推荐一次性安装登录自启：在项目目录运行 <code>npm run helper:install</code>
-            （macOS 可双击 <code>helper/install-mac.command</code>，Windows 可双击 <code>helper\install-windows.bat</code>），
-            之后登录自动在后台启动，无需每次打开终端；临时使用也可运行 <code>npm run helper</code>。
+            需要时双击启动本地助手：macOS 双击 <code>helper/本地助手.app</code>（不会打开终端，启动后令牌自动复制到剪贴板），
+            Windows 双击 <code>helper\start-windows.bat</code>；也可在项目目录运行 <code>npm run helper</code>。
+            不会开机自启，只在点击时运行。
           </li>
           <li>把打印的「配对令牌」粘贴到下面，点「连接」（同一浏览器只需配对一次）。</li>
         </ol>

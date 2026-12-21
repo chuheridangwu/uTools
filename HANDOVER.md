@@ -107,11 +107,11 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 ### 3.3 最近一次交付
 
-**2026-12-21 本地媒体浏览器接入本地引擎 + 助手一键登录自启**:
+**2026-12-21 本地媒体浏览器接入本地引擎 + 助手按需点击启动**:
 - **大文件转码**:`LocalMedia.vue` 增加本地引擎检测 / 配对 / 断开(复用 `utools_local_video_token`)；已连接时 RMVB / FLV / AVI 优先走本机 ffmpeg,上传与转码显示进度,结果通过新增的 `GET /api/jobs/:id/stream?key=...`(Range / 206、HEAD)直接给 `<video>` 播放,不读入浏览器内存;结果缓存分 `blob` / `stream` 两种,流缓存按 LRU 淘汰并在重选文件夹 / 卸载 / 断开时 `DELETE` 清理任务。未连接或 401 时 ≤500MB 回退 wasm,>500MB 按「未检测 / 待配对」提示;M3U8 仍只走 wasm。
 - **预览结果位置**:`preview: true` 的转码成品留在系统临时目录 `utools-video-<任务 id>/output.mp4`(macOS 通常在 `/var/folders/.../T/`,Windows 在 `%TEMP%`),**不会写入下载目录**;不提供下载成品入口,「下载」按钮仍下载原文件。重选文件夹 / 离开页面 / 缓存淘汰 / `DELETE` / 12 小时过期自动清理。
-- **一键启动 / 登录自启**:新增 `helper/install.mjs` 与 `npm run helper:install|uninstall|status`。macOS 写 `~/Library/LaunchAgents/com.utools.video-helper.plist`(RunAtLoad + KeepAlive,日志 `~/.utools-video-helper/helper.log`),Linux 写 systemd 用户服务,Windows 写当前用户「启动」文件夹 vbs;已手动运行 `npm run helper` 时自动停掉同仓库进程交给后台服务接管。新增双击脚本 `helper/install-mac.command`、`helper/uninstall-mac.command`、`helper/install-windows.bat`、`helper/uninstall-windows.bat`;`npm run helper` 在助手已运行时提示「已在运行」并打印磁盘令牌,不再报端口占用。
-- **验证**(macOS + ffmpeg 9.0.1):真实 RMVB(rv20 + real_144)实测 preview 任务流式播放 / Range / 清理,Headless Chrome 端到端播放与缩略图正常、`OUTPUT_DIR` 保持为空;登录自启实测卸载停服并删 plist、全新安装约 1 秒内上线、`status` 在线、前台重复启动不产生重复进程、手动助手 → 一键安装约 4 秒切换为 LaunchAgent;`npm run type-check` 0 错误、`npm run verify` 通过。
+- **按需点击启动(不做开机自启)**:新增 `helper/本地助手.app`(macOS 双击后无终端后台启动、复制令牌到剪贴板并发系统通知;相对路径定位仓库,可拖到程序坞)、`helper/start-mac.command` 与 `helper/start-windows.bat`(Windows 后台启动并复制令牌)。用户明确不需要登录自启,已移除 `install.mjs` / LaunchAgent / systemd / 启动文件夹相关脚本与 npm 命令;`npm run helper` 仍在助手已运行时提示「已在运行」并打印磁盘令牌。
+- **验证**(macOS + ffmpeg 9.0.1):真实 RMVB(rv20 + real_144)实测 preview 任务流式播放 / Range / 清理,Headless Chrome 端到端播放与缩略图正常、`OUTPUT_DIR` 保持为空;双击启动器实测后台起服、令牌进剪贴板、重复点击不产生重复进程、不写任何开机自启项;`npm run type-check` 0 错误、`npm run verify` 通过。
 
 **2026-12-11 视频工具箱增加「本地引擎」(A 方案,大文件)**(`helper/server.mjs` / `src/utils/localVideoEngine.ts` / `views/VideoToolkit.vue`):
 - **背景**:wasm 版 `writeFile` / `readFile` 会把整个视频读进内存,2GB 级文件不可行。新增零依赖 Node 助手,浏览器通过 `http://127.0.0.1:47821` 与它通信,由助手 `spawn` 本机 `ffmpeg` / `ffprobe` 落盘处理;页面不直接执行命令。
@@ -820,6 +820,13 @@ P5-1~P5-4 共 20 个应用全部完成。找Tab 非游戏应用已基本覆盖�
 - **一键启动 / 自启**:新增 `helper/install.mjs`（零依赖 Node）与脚本 `npm run helper:install` / `helper:uninstall` / `helper:status`。macOS 安装到 `~/Library/LaunchAgents/com.utools.video-helper.plist`（RunAtLoad + KeepAlive，日志 `~/.utools-video-helper/helper.log`），Linux 安装 systemd 用户服务，Windows 写入当前用户「启动」文件夹 vbs；安装后立即后台启动，若之前手动运行同仓库的 `npm run helper` 会先停掉再交给服务接管。新增双击脚本 `helper/install-mac.command`、`helper/uninstall-mac.command`、`helper/install-windows.bat`、`helper/uninstall-windows.bat`。
 - **重复启动处理**:`helper/server.mjs` 监听端口报 `EADDRINUSE` 时先探测 47821 上的既有助手，若是本助手则打印「已在运行」和磁盘令牌并正常退出；两个页面的「连接本地引擎」弹窗步骤同步更新为推荐一次性安装自启，并标注预览临时目录。
 - **验证**(macOS + ffmpeg 9.0.1):`helper:uninstall` 停掉 LaunchAgent 且 plist 删除；全新 `helper:install` 约 0.9 秒上线、`status` 显示在线 v1.1.0 / 自启已安装 / 令牌；助手运行中再执行 `npm run helper` 只提示「已在运行」且无重复进程；手动后台启动助手后再 `helper:install` 约 4 秒切换为 LaunchAgent；`node --check`、`npm run type-check` 0 错误、`npm run verify` 通过。
+
+### 2026-12-21 · 本地助手改为按需点击启动（撤销登录自启）
+
+- **用户反馈**:不需要开机自启，只需要在需要时直接点击启动。已卸载本机 LaunchAgent 并删除 plist，确认端口 47821 不再监听。
+- **点击启动器**:移除 `helper/install.mjs`、`install-mac.command`、`uninstall-mac.command`、`install-windows.bat`、`uninstall-windows.bat` 及 `helper:install|uninstall|status` npm 命令，不再写 LaunchAgent / systemd / 启动文件夹。新增 macOS 小应用 `helper/本地助手.app`：双击后若助手未运行则在后台启动（日志 `~/.utools-video-helper/helper.log`），把令牌复制到剪贴板并发系统通知，不打开终端、不注册自启；已运行时只刷新通知/令牌。`helper/start-mac.command` 改为调用该应用，`helper/start-windows.bat` 改为 PowerShell 隐藏后台启动并复制令牌。保留 `npm run helper` 前台调试与「已在运行」提示。
+- **文档与界面**:两个页面的「连接本地引擎」弹窗、README、`helper/README.md` 均改为说明「需要时双击 `helper/本地助手.app` / `start-windows.bat`，不会开机自启，令牌自动复制到剪贴板」。
+- **验证**:`open helper/本地助手.app` 实测后台起服（约 1 秒内在线），剪贴板为当前令牌；重复点击不产生第二个进程；确认 `~/Library/LaunchAgents/com.utools.video-helper.plist` 不存在、`launchctl` 无服务、`~/Library/LaunchAgents` 无新增项；在本机桌面创建指向该 app 的符号链接 `~/Desktop/本地助手.app` 并实测点击启动；再执行 `npm run helper` 只提示「已在运行」；`plutil` / `bash -n`、`npm run type-check` 0 错误、`npm run verify` 通过。
 
 ---
 

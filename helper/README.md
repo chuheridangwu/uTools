@@ -95,11 +95,11 @@ OUTPUT_DIR=~/Movies/视频转码 npm run helper
   "resolution": "source",    // source | 1080 | 720 | 480
   "quality": "balanced",     // high | balanced | small
   "audio": "aac",            // aac | copy | none
-  "preview": true            // 可选：本地媒体浏览器预览用，结果留在临时目录供流式播放，不写入 OUTPUT_DIR
+  "preview": true            // 兼容保留：预览模式结果只留在任务临时目录供流式播放，不写入 OUTPUT_DIR；本地媒体浏览器已不再使用
 }
 ```
 
-预览任务（`preview: true`）的成品只保留在任务临时目录 `utools-video-<任务 id>/output.mp4`（系统临时目录，macOS 通常在 `/var/folders/.../T/`，Windows 在 `%TEMP%`）供播放器流式播放，不会写入 `OUTPUT_DIR`；`GET /api/jobs/:id/stream` 会返回带任务专属 key 的相对地址，支持 HTTP Range 以便拖动进度条；任务完成后的 `DELETE /api/jobs/:id` 会连同临时成品一起清理（12 小时过期也会自动清理）。
+默认（非 `preview`）任务的转码成品会保存到 `OUTPUT_DIR`（默认系统下载目录，命名如 `影片-rmvb.mp4`，重名自动加 ` (1)`），本地媒体浏览器的大文件播放也走这条路径，通过 `GET /api/jobs/:id/stream` 从下载目录中的成品流式读取（带任务专属 key，支持 HTTP Range 以便拖动进度条），不再把成品留在系统临时目录；取消 / 删除任务或关闭助手不会删除已保存到 `OUTPUT_DIR` 的成品。`preview: true` 仅作为兼容保留：结果留在任务临时目录 `utools-video-<任务 id>/output.mp4`，任务完成后的 `DELETE /api/jobs/:id` 会连同临时成品一起清理（12 小时过期也会自动清理）。
 
 拼接选项：
 

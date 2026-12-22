@@ -287,13 +287,14 @@ function finishJob(job, error) {
   const preview = Boolean(job.options?.preview)
   // 预览任务的结果留在 job.dir 供播放器取回，等 DELETE / 过期时再清理
   if (error || !preview) cleanupJob(job)
+  // 播放器通过 stream 地址按任务 id 读取成品，元数据统一保留 12 小时（已保存到 OUTPUT_DIR 的成品本身不会被删除）
   const timer = setTimeout(() => {
     const current = jobs.get(job.id)
     if (current && current.state !== 'running' && current.state !== 'uploading') {
       if (preview) cleanupJob(job)
       jobs.delete(job.id)
     }
-  }, preview ? 12 * 60 * 60 * 1000 : 60 * 60 * 1000)
+  }, 12 * 60 * 60 * 1000)
   timer.unref?.()
 }
 
@@ -439,12 +440,6 @@ async function executeJob(job) {
     job.message = options.mode === 'copy' ? '正在转封装…' : '正在重新编码…'
 
     await runFFmpeg(job, transcodeArgs(input.path, output, options, info), duration, output)
-
-    if (options.preview) {
-      // 媒体浏览器预览：结果留在任务目录，不写入下载目录
-      job.result = { path: output, name: `${safeBase(input.name)}.mp4`, size: statSync(output).size, scaledHeight }
-      return
-    }
 
     const name = `${safeBase(input.name)}-mp4.mp4`
     const finalPath = uniquePath(OUTPUT_DIR, name)

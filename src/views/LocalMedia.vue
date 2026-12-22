@@ -7,7 +7,7 @@
  *  - 照片:JPEG / JPG / PNG / WebP / HEIC / HEIF,支持大图查看与左右切换;
  *    HEIC/HEIF 浏览器普遍无法直接解码,由 heic2any 在本地转码后展示
  *  - RMVB / FLV / AVI / M3U8:浏览器普遍无法直接解码,播放前用 ffmpeg.wasm 或本机
- *    ffmpeg 助手转码为 MP4;M3U8 会自动从已选文件夹中查找引用的本地切片与密钥
+ *    ffmpeg 助手转码为 MP4(本机助手成品保存到系统下载目录,M3U8 会自动从已选文件夹中查找引用的本地切片与密钥)
  *  - 面包屑导航、当前目录搜索、类型筛选与排序
  * 所有文件仅通过内存中的 Object URL 或本机引擎流地址访问。
  */
@@ -644,7 +644,6 @@ async function transcodeWithLocalHelper(item: MediaItem, token: number): Promise
           resolution: 'source',
           quality: 'balanced',
           audio: 'aac',
-          preview: true,
         },
       },
       abort.signal,
@@ -700,7 +699,7 @@ async function transcodeWithLocalHelper(item: MediaItem, token: number): Promise
     })
     videoUrl.value = streamUrl
     transcodeProgress.value = 100
-    transcodeDetail.value = '完成'
+    transcodeDetail.value = job.result?.name ? `完成，已保存到下载目录：${job.result.name}` : '完成'
     transcoding.value = false
     updateThumbFromVideo(item, streamUrl, token)
     return true
@@ -960,7 +959,7 @@ function onVideoError() {
 function downloadCurrentVideo() {
   const item = currentVideo.value
   if (!item) return
-  // 始终下载原始文件（RMVB / FLV / AVI / M3U8 播放用的是转码后的临时 MP4）
+  // 始终下载原始文件（RMVB / FLV / AVI 播放用的是下载目录里转码后的 MP4）
   const url = URL.createObjectURL(item.file)
   const a = document.createElement('a')
   a.href = url
@@ -1314,8 +1313,8 @@ onBeforeUnmount(() => {
       <div class="helper-help">
         <p>
           本地引擎是一个零依赖的 Node 小程序，用你电脑上的 <b>ffmpeg</b> 转码 RMVB / FLV / AVI 等大文件，
-          适合 500MB 以上、浏览器内解码容易内存不足的视频。文件只在本机流转，预览结果只临时保存在系统临时目录的
-          <code>utools-video-&lt;任务id&gt;/output.mp4</code>，缓存清理后自动删除，不会保存到下载目录。
+          适合 500MB 以上、浏览器内解码容易内存不足的视频。文件只在本机流转，转码成品直接保存到系统下载目录
+          （可通过 <code>OUTPUT_DIR</code> 环境变量修改），播放时从该文件流式读取，不再占用系统临时目录。
         </p>
         <ol>
           <li>安装 <b>Node 18+</b> 和 <b>ffmpeg</b>（macOS：<code>brew install ffmpeg</code>；Windows：下载静态版并加入 PATH）。</li>

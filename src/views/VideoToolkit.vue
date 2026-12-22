@@ -31,6 +31,7 @@ import {
   revealLocalFile,
   runLocalJob,
   setHelperToken,
+  shutdownLocalEngine,
   uploadLocalInput,
   uploadLocalInputs,
   waitForLocalJob,
@@ -66,6 +67,7 @@ const localHealth = ref<LocalEngineHealth | null>(null)
 const helperDialog = ref(false)
 const helperToken = ref('')
 const helperTesting = ref(false)
+const helperStopping = ref(false)
 const activeJobId = ref('')
 let localAbort: AbortController | null = null
 
@@ -161,6 +163,30 @@ function disconnectHelper() {
   helperToken.value = ''
   localEngine.value = 'need-token'
   ElMessage.info('已断开本地引擎，将使用浏览器内解码')
+}
+
+async function shutdownHelper() {
+  if (busy.value) return
+  helperStopping.value = true
+  try {
+    await shutdownLocalEngine()
+    localEngine.value = 'offline'
+    localHealth.value = null
+    helperDialog.value = false
+    ElMessage.success('本地助手已关闭，需要时再双击启动器启动')
+  } catch (err) {
+    if (err instanceof HelperAuthError) {
+      localEngine.value = 'need-token'
+      helperToken.value = getHelperToken()
+      ElMessage.error('令牌不正确，无法关闭本地助手')
+    } else {
+      localEngine.value = 'offline'
+      localHealth.value = null
+      ElMessage.warning('本地助手未响应，可能已经关闭')
+    }
+  } finally {
+    helperStopping.value = false
+  }
 }
 
 function handleLocalError(err: unknown) {
@@ -1351,10 +1377,21 @@ onBeforeUnmount(() => {
         </p>
         <p v-else class="muted small">还没有检测到助手，请确认它正在运行。</p>
         <p class="muted small">成品会保存到系统下载目录（可用 <code>OUTPUT_DIR</code> 环境变量修改）。</p>
+        <p class="muted small">用完可以点下方「关闭助手」结束后台进程，不会常驻。</p>
       </div>
       <template #footer>
         <el-button @click="checkLocalEngine(true)">重新检测</el-button>
         <el-button v-if="getHelperToken()" type="danger" plain @click="disconnectHelper">断开</el-button>
+        <el-button
+          v-if="localHealth && getHelperToken()"
+          type="danger"
+          plain
+          :loading="helperStopping"
+          :disabled="busy"
+          @click="shutdownHelper"
+        >
+          关闭助手
+        </el-button>
         <el-button type="primary" :loading="helperTesting" @click="connectHelper">连接</el-button>
       </template>
     </el-dialog>

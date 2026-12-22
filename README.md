@@ -110,7 +110,7 @@ npm run helper          # 或直接 node helper/server.mjs
 
 终端会打印监听地址 `http://127.0.0.1:47821` 和配对令牌。打开「视频工具箱 → 连接本地引擎」或「本地媒体浏览器 → 连接本地引擎」粘贴令牌即可。文件只通过 loopback 在本机流转,不经过互联网;视频工具箱的成品保存到系统下载目录(可用 `OUTPUT_DIR` 修改),大文件结果不会回传到浏览器;本地媒体浏览器的大文件(RMVB / FLV / AVI)转码结果只临时存放在系统临时目录的 `utools-video-<任务 id>/output.mp4`(macOS 通常在 `/var/folders/.../T/` 下,Windows 在 `%TEMP%` 下)供播放器流式读取,不会保存到下载目录(重新选择文件夹、离开页面、缓存淘汰或 12 小时过期会自动清理)。未启动助手时页面会自动回退到浏览器内解码,功能不受影响(本地媒体浏览器仍受 500MB 上限限制)。
 
-不想开终端时,需要时直接双击 `helper/本地助手.app`(macOS,也可双击 `helper/start-mac.command`;Windows 双击 `helper\start-windows.bat`)即可在后台按需启动,不会安装开机自启,启动后会把配对令牌复制到剪贴板。浏览器出于安全限制不能直接执行本机命令,所以需要点击这个本机启动器。接口、安全说明与跨平台启动脚本见 `helper/README.md`。
+不想开终端时,需要时直接双击 `helper/本地助手.app`(macOS,也可双击 `helper/start-mac.command`;Windows 双击 `helper\start-windows.bat`)即可在后台按需启动,不会安装开机自启,启动后会把配对令牌复制到剪贴板。浏览器出于安全限制不能直接执行本机命令,所以需要点击这个本机启动器。用完后在「视频工具箱」或「本地媒体浏览器」的本地引擎弹窗里点「关闭助手」,或在终端按 `Ctrl+C` / `pkill -f helper/server.mjs` 即可结束后台进程。接口、安全说明与跨平台启动脚本见 `helper/README.md`。
 
 ## 技术要点
 

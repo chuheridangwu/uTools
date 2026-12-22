@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-12-21** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-22** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -106,6 +106,11 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 > **2026-12-11 构建**:`index` 530.39KB(gzip 171.86KB)、`VideoToolkit` 40.26KB(gzip 14.17KB,懒加载,含本地引擎客户端);其余 chunk 与上表基本一致,`npm run verify` 5 项通过。
 
 ### 3.3 最近一次交付
+
+**2026-12-22 本地助手支持一键关闭**:
+- `helper/server.mjs` 新增需令牌的 `POST /api/shutdown`(版本 1.2.0)：先返回成功，再结束运行中的 ffmpeg 子进程、同步清理任务临时目录并关闭监听退出；不会删除 `OUTPUT_DIR` 已保存的成品。
+- 视频工具箱与本地媒体浏览器弹窗新增「关闭助手」按钮(处理任务中禁用，媒体浏览器关闭前会停止播放并清理流缓存)；关闭后页面状态回到「浏览器内解码」，令牌保留，下次双击启动器无需重新配对。
+- 文档补充关闭方式(页面按钮 / `Ctrl+C` / `pkill -f helper/server.mjs`)；`npm run type-check`、`npm run verify` 通过。
 
 **2026-12-21 本地媒体浏览器接入本地引擎 + 助手按需点击启动**:
 - **大文件转码**:`LocalMedia.vue` 增加本地引擎检测 / 配对 / 断开(复用 `utools_local_video_token`)；已连接时 RMVB / FLV / AVI 优先走本机 ffmpeg,上传与转码显示进度,结果通过新增的 `GET /api/jobs/:id/stream?key=...`(Range / 206、HEAD)直接给 `<video>` 播放,不读入浏览器内存;结果缓存分 `blob` / `stream` 两种,流缓存按 LRU 淘汰并在重选文件夹 / 卸载 / 断开时 `DELETE` 清理任务。未连接或 401 时 ≤500MB 回退 wasm,>500MB 按「未检测 / 待配对」提示;M3U8 仍只走 wasm。

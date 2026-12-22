@@ -48,6 +48,8 @@ ffmpeg：/opt/homebrew/bin/ffmpeg
 
 打开站点的「视频工具箱」或「本地媒体浏览器」，点「连接本地引擎」，把令牌粘贴进去即可。
 
+用完关闭：在页面弹窗里点「关闭助手」即可结束后台进程（会清理正在运行的任务与临时目录）；用 `npm run helper` 前台启动时在终端按 `Ctrl+C`；也可以直接结束本机 `helper/server.mjs` 的 node 进程（macOS / Linux：`pkill -f helper/server.mjs`）。
+
 ## 可选环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -75,6 +77,7 @@ OUTPUT_DIR=~/Movies/视频转码 npm run helper
 | --- | --- | --- |
 | GET | `/api/health` | 助手是否在线、ffmpeg / ffprobe 是否可用 |
 | GET | `/api/ping` | 验证令牌 |
+| POST | `/api/shutdown` | 关闭本地助手：清理并结束正在运行的任务与临时目录后退出进程 |
 | POST | `/api/jobs` | 创建任务：`{kind:"transcode",transcode:{...}}` 或 `{kind:"concat",concat:{...}}` |
 | PUT | `/api/jobs/:id/files/:index?name=...` | 上传一个输入文件（原始字节） |
 | POST | `/api/jobs/:id/run` | 开始执行 |

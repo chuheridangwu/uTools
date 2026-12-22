@@ -20,14 +20,14 @@
  */
 import http from 'node:http'
 import { execFile, spawn } from 'node:child_process'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdtemp, rename, rm } from 'node:fs/promises'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 const PORT = Number(process.env.PORT || 47821)
 const CONFIG_DIR = join(homedir(), '.utools-video-helper')
 const OUTPUT_DIR = process.env.OUTPUT_DIR
@@ -666,6 +666,12 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
+    if (req.method === 'POST' && path === '/api/shutdown') {
+      sendJson(res, 200, { ok: true })
+      res.once('finish', () => setTimeout(shutdownHelper, 20))
+      return
+    }
+
     if (req.method === 'POST' && path === '/api/reveal') {
       const body = await readJson(req)
       const target = String(body.path || '')
@@ -807,6 +813,31 @@ const server = http.createServer(async (req, res) => {
     else res.end()
   }
 })
+
+let shuttingDown = false
+function shutdownHelper() {
+  if (shuttingDown) return
+  shuttingDown = true
+  clearInterval(sweep)
+  for (const job of jobs.values()) {
+    if (job.child) {
+      try {
+        job.child.kill('SIGKILL')
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      rmSync(job.dir, { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+  jobs.clear()
+  server.close(() => process.exit(0))
+  server.closeAllConnections?.()
+  setTimeout(() => process.exit(0), 1500).unref()
+}
 
 // 清理过期任务（普通任务 2 小时，媒体浏览器预览任务 12 小时）
 const sweep = setInterval(() => {

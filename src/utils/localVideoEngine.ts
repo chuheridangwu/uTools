@@ -216,6 +216,10 @@ export async function fetchLocalJob(id: string, signal?: AbortSignal): Promise<L
   return (await res.json()) as LocalJob
 }
 
+export async function shutdownLocalEngine(): Promise<void> {
+  await request('/api/shutdown', { method: 'POST' })
+}
+
 export async function cancelLocalJob(id: string): Promise<void> {
   await request(`/api/jobs/${id}`, { method: 'DELETE' }).catch(() => undefined)
 }

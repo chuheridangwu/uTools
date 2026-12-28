@@ -9,8 +9,13 @@
  * 实现方式:在线名单与配对信令走公共 MQTT(WebSocket)通道;文件与文本本体走
  * WebRTC DataChannel 设备直连,不经过任何服务器中转。另有「6 位配对码」模式:
  * 双方在公共通道的同一个 6 位数字房间里握手,适合不想出现在大厅时使用。
+ *
+ * 屏幕共享(只看):建连时预置 video / audio sendrecv transceiver,共享方用
+ * getDisplayMedia 采集屏幕后 replaceTrack 发送,接收方 ontrack 后挂到 <video>;
+ * 开始/停止状态通过 DataChannel 的 screen 消息通知。浏览器无系统级键鼠注入能力,
+ * 远程操作需要本机原生助手,暂不提供。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import QRCode from 'qrcode'
 import {
@@ -20,8 +25,10 @@ import {
   Delete,
   DocumentCopy,
   Download,
+  FullScreen,
   MagicStick,
   Monitor,
+  Mute,
   Position,
   Promotion,
   Refresh,
@@ -389,6 +396,7 @@ async function handleSignal(msg: SignalMsg) {
       return
     }
     await p.setRemoteDescription(msg.sdp!)
+    enableBidirectionalMedia(p)
     await flushPendingIce(p)
     const answer = await p.createAnswer()
     await p.setLocalDescription(answer)
@@ -490,6 +498,7 @@ function newPeer(): RTCPeerConnection {
     }
   })
   p.addEventListener('connectionstatechange', note)
+  p.ontrack = (e) => handleRemoteTrack(e.track)
   p.onicecandidate = (e) => {
     if (!e.candidate) return
     if (mode.value === 'manual') {
@@ -509,6 +518,9 @@ function preparePeerConnection(asOfferer: boolean) {
   const p = newPeer()
   pc.value = p
   if (asOfferer) {
+    // 预建音视频收发通道：之后屏幕共享只需 replaceTrack，不用重新协商 SDP
+    p.addTransceiver('video', { direction: 'sendrecv' })
+    p.addTransceiver('audio', { direction: 'sendrecv' })
     const ch = p.createDataChannel('files', { ordered: true })
     ch.binaryType = 'arraybuffer'
     channel.value = ch
@@ -541,6 +553,7 @@ function bindChannel(ch: RTCDataChannel) {
     stopNegotiateWatchdog()
     stopSignalTimers()
     stopSpeedTimer()
+    resetScreenShare()
     sending = false
     ackResolvers.clear()
     // 手动模式下回到初始选择界面,避免旧配对码干扰下一轮
@@ -557,6 +570,7 @@ function teardown() {
   stopNegotiateWatchdog()
   negotiating.value = false
   pendingIce.length = 0
+  resetScreenShare()
   try { channel.value?.close() } catch { /* noop */ }
   try { pc.value?.close() } catch { /* noop */ }
   pc.value = null
@@ -600,7 +614,8 @@ interface WireMeta { t: 'meta'; id: string; name: string; size: number; type: st
 interface WireDone { t: 'done'; id: string }
 interface WireAck { t: 'ack'; id: string }
 interface WireText { t: 'text'; text: string }
-type WireCtl = WireMeta | WireDone | WireAck | WireText
+interface WireScreen { t: 'screen'; action: 'start' | 'stop'; audio?: boolean }
+type WireCtl = WireMeta | WireDone | WireAck | WireText | WireScreen
 
 const pullMap = new Map<string, IncomingFile>()
 let activeRecvId = ''
@@ -637,6 +652,8 @@ function handleData(data: string | ArrayBuffer | Blob) {
       ackResolvers.delete(msg.id)
     } else if (msg.t === 'text') {
       receivedTexts.value = [msg.text, ...receivedTexts.value].slice(0, 50)
+    } else if (msg.t === 'screen') {
+      handleRemoteScreenSignal(msg)
     }
     return
   }
@@ -955,6 +972,7 @@ async function handleRoomSignal(msg: SignalMsg) {
     roomAnswering = true
     try {
       await p.setRemoteDescription(msg.sdp)
+      enableBidirectionalMedia(p)
       await flushPendingIce(p)
       const answer = await p.createAnswer()
       await p.setLocalDescription(answer)
@@ -992,6 +1010,8 @@ function prepareRoomPeer(asOfferer: boolean) {
   const p = newPeer()
   pc.value = p
   if (asOfferer) {
+    p.addTransceiver('video', { direction: 'sendrecv' })
+    p.addTransceiver('audio', { direction: 'sendrecv' })
     const ch = p.createDataChannel('files', { ordered: true })
     ch.binaryType = 'arraybuffer'
     channel.value = ch
@@ -1014,6 +1034,284 @@ async function waitIceGather(p: RTCPeerConnection, timeout = 4000): Promise<void
     setTimeout(done, timeout)
   })
 }
+
+/* --------------------------- 屏幕共享(只看) --------------------------- *
+ * 复用文件传输的 RTCPeerConnection：建连时预置 video / audio sendrecv transceiver，
+ * 共享时只 replaceTrack 本端屏幕轨，停止时 replaceTrack(null)，无需重新协商。
+ * 开始 / 停止状态用 DataChannel 的 screen 消息通知对方（replaceTrack(null) 后
+ * 远端 track.muted 不一定及时变化，不能只靠它判断）。
+ * 纯网页只能“看”：远程操作鼠标键盘需要本机原生代理，暂不提供。
+ * --------------------------------------------------------------------- */
+const screenShareSupported = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+const sharingSelf = ref(false)
+const screenBusy = ref(false)
+const remoteSharing = ref(false)
+const remoteHasAudio = ref(false)
+const remoteMuted = ref(false)
+const remoteNeedClick = ref(false)
+const localStream = ref<MediaStream | null>(null)
+const remoteStream = ref<MediaStream | null>(null)
+const localVideoEl = ref<HTMLVideoElement>()
+const remoteVideoEl = ref<HTMLVideoElement>()
+let remoteVideoTrack: MediaStreamTrack | null = null
+let remoteAudioTrack: MediaStreamTrack | null = null
+
+/** 接收端把 offer 创建的单向 transceiver 改成双向，这样双方都能共享屏幕 */
+function enableBidirectionalMedia(p: RTCPeerConnection) {
+  for (const tr of p.getTransceivers()) {
+    try { tr.direction = 'sendrecv' } catch { /* 已停止的 transceiver 忽略 */ }
+  }
+}
+
+function findMediaSender(kind: 'video' | 'audio'): RTCRtpSender | null {
+  const p = pc.value
+  if (!p) return null
+  return p.getTransceivers().find((t) => t.receiver.track?.kind === kind)?.sender ?? null
+}
+
+function sendScreenSignal(action: 'start' | 'stop', audio = false) {
+  const ch = channel.value
+  if (ch && ch.readyState === 'open') {
+    ch.send(JSON.stringify({ t: 'screen', action, audio } satisfies WireScreen))
+  }
+}
+
+function handleRemoteScreenSignal(msg: WireScreen) {
+  if (msg.action === 'start') {
+    remoteSharing.value = true
+    remoteHasAudio.value = !!msg.audio
+    remoteNeedClick.value = false
+    rebuildRemoteStream()
+    ElMessage.info(`${peerName.value || '对方'} 开始共享屏幕`)
+  } else if (msg.action === 'stop') {
+    remoteSharing.value = false
+    remoteHasAudio.value = false
+    remoteNeedClick.value = false
+    rebuildRemoteStream()
+    ElMessage.info(`${peerName.value || '对方'} 已停止屏幕共享`)
+  }
+}
+
+function handleRemoteTrack(track: MediaStreamTrack) {
+  if (track.kind === 'video') {
+    remoteVideoTrack = track
+    const onUnmute = () => {
+      // 兜底：没收到 screen start 消息时，远端画面真正到达也算开始共享
+      if (track === remoteVideoTrack && track.readyState === 'live' && !track.muted) remoteSharing.value = true
+    }
+    const onEnded = () => {
+      if (track !== remoteVideoTrack) return
+      remoteSharing.value = false
+      rebuildRemoteStream()
+    }
+    track.addEventListener('unmute', onUnmute)
+    track.addEventListener('ended', onEnded)
+    rebuildRemoteStream()
+    if (track.readyState === 'live' && !track.muted) remoteSharing.value = true
+    return
+  }
+  if (track.kind === 'audio') {
+    remoteAudioTrack = track
+    const sync = () => {
+      if (track !== remoteAudioTrack) return
+      if (track.readyState === 'live' && !track.muted && !remoteHasAudio.value) {
+        remoteHasAudio.value = true
+        rebuildRemoteStream()
+      }
+    }
+    track.addEventListener('unmute', sync)
+    track.addEventListener('ended', () => {
+      if (track !== remoteAudioTrack) return
+      remoteHasAudio.value = false
+      rebuildRemoteStream()
+    })
+    rebuildRemoteStream()
+    sync()
+  }
+}
+
+function rebuildRemoteStream() {
+  const tracks: MediaStreamTrack[] = []
+  if (remoteVideoTrack && remoteVideoTrack.readyState === 'live') tracks.push(remoteVideoTrack)
+  // 只有对方确实在共享系统声音时才把音轨挂进 <video>：
+  // 否则元素带一条静音音轨也算“有声音”，会触发浏览器自动播放拦截。
+  if (remoteHasAudio.value && remoteAudioTrack && remoteAudioTrack.readyState === 'live') tracks.push(remoteAudioTrack)
+  if (remoteStream.value && tracks.length && remoteStream.value.getTracks().length === tracks.length && tracks.every((t, i) => remoteStream.value!.getTracks()[i] === t)) return
+  remoteStream.value = tracks.length ? new MediaStream(tracks) : null
+}
+
+async function attachRemoteVideo() {
+  await nextTick()
+  const el = remoteVideoEl.value
+  const stream = remoteStream.value
+  if (!el || !stream || !remoteSharing.value) return
+  if (el.srcObject !== stream) el.srcObject = stream
+  el.muted = remoteMuted.value
+  try {
+    await el.play()
+    remoteNeedClick.value = false
+  } catch {
+    // 浏览器拦截了带声音的自动播放，显示「点击播放」遮罩
+    remoteNeedClick.value = true
+  }
+}
+
+function attachLocalVideo() {
+  const el = localVideoEl.value
+  const stream = localStream.value
+  if (!el || !stream) return
+  if (el.srcObject !== stream) el.srcObject = stream
+  el.muted = true
+  void el.play().catch(() => { /* 静音预览允许自动播放 */ })
+}
+
+async function resumeRemotePlay() {
+  remoteNeedClick.value = false
+  await attachRemoteVideo()
+}
+
+function toggleRemoteFullscreen() {
+  const el = remoteVideoEl.value
+  if (!el) return
+  if (document.fullscreenElement) {
+    void document.exitFullscreen?.()
+  } else if (typeof el.requestFullscreen === 'function') {
+    void el.requestFullscreen().catch(() => { /* 用户拒绝或浏览器不支持 */ })
+  }
+}
+
+async function captureScreenStream(): Promise<MediaStream> {
+  const video: MediaTrackConstraints = { frameRate: { ideal: 30, max: 30 } }
+  try {
+    return await navigator.mediaDevices.getDisplayMedia({ video, audio: true })
+  } catch (err) {
+    const name = (err as DOMException)?.name
+    if (name === 'NotAllowedError' || name === 'AbortError') throw err
+    // 部分浏览器（如旧版 Safari）不接受 audio 选项，退回仅视频
+    return navigator.mediaDevices.getDisplayMedia({ video })
+  }
+}
+
+function onLocalScreenEnded() {
+  stopScreenShare(true)
+}
+
+async function startScreenShare() {
+  if (!screenShareSupported) {
+    ElMessage.warning('当前页面环境不支持屏幕共享，需使用桌面浏览器并通过 HTTPS 或 localhost 访问')
+    return
+  }
+  if (sharingSelf.value || screenBusy.value) return
+  const p = pc.value
+  const ch = channel.value
+  if (!connected.value || !p || ch?.readyState !== 'open') {
+    ElMessage.warning('尚未与对方建立连接，无法共享屏幕')
+    return
+  }
+  const videoSender = findMediaSender('video')
+  const audioSender = findMediaSender('audio')
+  if (!videoSender) {
+    ElMessage.error('当前连接不支持屏幕共享，请断开后重新连接')
+    return
+  }
+  screenBusy.value = true
+  let stream: MediaStream | null = null
+  try {
+    stream = await captureScreenStream()
+    const videoTrack = stream.getVideoTracks()[0]
+    if (!videoTrack) throw new Error('没有获取到屏幕画面')
+    videoTrack.contentHint = 'detail'
+    await videoSender.replaceTrack(videoTrack)
+    const audioTrack = stream.getAudioTracks()[0] ?? null
+    let audioSent = false
+    if (audioTrack && audioSender) {
+      try {
+        await audioSender.replaceTrack(audioTrack)
+        audioSent = true
+      } catch {
+        audioTrack.stop()
+      }
+    } else if (audioTrack) {
+      audioTrack.stop()
+    }
+    localStream.value = stream
+    sharingSelf.value = true
+    videoTrack.addEventListener('ended', onLocalScreenEnded)
+    sendScreenSignal('start', audioSent)
+    ElMessage.success('已开始共享屏幕，对方只能观看')
+  } catch (err) {
+    if (stream) {
+      stream.getVideoTracks().forEach((t) => { t.removeEventListener('ended', onLocalScreenEnded); t.stop() })
+      stream.getAudioTracks().forEach((t) => t.stop())
+    }
+    void videoSender.replaceTrack(null).catch(() => { /* 连接可能已断开 */ })
+    void audioSender?.replaceTrack(null).catch(() => { /* 连接可能已断开 */ })
+    const name = (err as DOMException)?.name
+    if (name !== 'NotAllowedError' && name !== 'AbortError') {
+      const message = name === 'NotReadableError'
+        ? '无法读取屏幕画面，请检查系统的屏幕录制权限'
+        : (err as Error)?.message || '未知错误'
+      ElMessage.error(`屏幕共享失败：${message}`)
+    }
+  } finally {
+    screenBusy.value = false
+  }
+}
+
+function stopScreenShare(notifyPeer = true) {
+  const stream = localStream.value
+  const wasSharing = sharingSelf.value || !!stream
+  if (!wasSharing) return
+  const videoSender = findMediaSender('video')
+  const audioSender = findMediaSender('audio')
+  void videoSender?.replaceTrack(null).catch(() => { /* 连接可能已断开 */ })
+  void audioSender?.replaceTrack(null).catch(() => { /* 连接可能已断开 */ })
+  if (stream) {
+    stream.getVideoTracks().forEach((t) => { t.removeEventListener('ended', onLocalScreenEnded); t.stop() })
+    stream.getAudioTracks().forEach((t) => t.stop())
+  }
+  localStream.value = null
+  sharingSelf.value = false
+  if (notifyPeer) {
+    sendScreenSignal('stop')
+    ElMessage.info('已停止共享屏幕')
+  }
+}
+
+function resetRemoteScreen() {
+  remoteSharing.value = false
+  remoteHasAudio.value = false
+  remoteNeedClick.value = false
+  remoteMuted.value = false
+  remoteVideoTrack = null
+  remoteAudioTrack = null
+  remoteStream.value = null
+  const el = remoteVideoEl.value
+  if (el) {
+    el.srcObject = null
+    try { el.pause() } catch { /* noop */ }
+  }
+}
+
+/** 断开 / 清理连接时调用：停止本地采集并清空远端共享状态 */
+function resetScreenShare() {
+  stopScreenShare(false)
+  resetRemoteScreen()
+}
+
+watch(remoteSharing, (on) => {
+  if (on) void attachRemoteVideo()
+  else remoteNeedClick.value = false
+})
+watch(remoteStream, () => {
+  if (remoteSharing.value) void attachRemoteVideo()
+})
+watch(localStream, () => {
+  void nextTick(attachLocalVideo)
+})
+watch(remoteMuted, (muted) => {
+  if (remoteVideoEl.value) remoteVideoEl.value.muted = muted
+})
 
 /** 离开房间(不关闭已有的 PeerConnection) */
 function leaveRoom() {
@@ -1208,6 +1506,73 @@ onMounted(() => {
         <span class="tag-ok">已连接 {{ peerName }}</span>
         <span v-if="speedText" class="speed">{{ speedText }}</span>
         <el-button size="small" text :icon="Delete" @click="disconnect">断开</el-button>
+      </div>
+
+      <!-- 屏幕共享(只看) -->
+      <div class="panel screen-panel">
+        <div class="panel-head screen-head">
+          <el-icon><Monitor /></el-icon>
+          <span class="panel-title">屏幕共享</span>
+          <span class="head-hint">只看模式 · 对方只能看到画面，不能操作你的电脑</span>
+          <div class="screen-acts">
+            <el-button
+              v-if="!sharingSelf"
+              type="primary"
+              size="small"
+              :icon="Monitor"
+              :loading="screenBusy"
+              :disabled="!screenShareSupported || screenBusy"
+              @click="startScreenShare"
+            >
+              共享屏幕
+            </el-button>
+            <el-button v-else type="danger" size="small" plain :icon="Close" @click="stopScreenShare()">
+              停止共享
+            </el-button>
+          </div>
+        </div>
+
+        <div v-if="!screenShareSupported" class="screen-tip">
+          当前页面环境不支持发起屏幕共享：需要桌面版 Chrome / Edge / Firefox / Safari，并通过 HTTPS 或 localhost 访问。你仍然可以观看对方共享的画面。
+        </div>
+        <div v-if="!remoteSharing && !sharingSelf" class="screen-empty">
+          <el-icon :size="30"><Monitor /></el-icon>
+          <div class="screen-empty-title">还没有人共享屏幕</div>
+          <div class="hint">点右上角「共享屏幕」把你的屏幕画面发给对方；对方只能观看，不能远程操作。</div>
+        </div>
+
+        <div v-if="remoteSharing || sharingSelf" class="screen-stage" :class="{ dual: remoteSharing && sharingSelf }">
+          <div v-if="remoteSharing" class="screen-tile">
+            <div class="screen-tag">
+              <span class="screen-live" />
+              {{ peerName || '对方' }} 的屏幕
+              <span v-if="remoteHasAudio" class="screen-audio">含声音</span>
+            </div>
+            <video
+              ref="remoteVideoEl"
+              class="screen-video"
+              autoplay
+              playsinline
+              @click="resumeRemotePlay"
+            />
+            <div v-if="remoteNeedClick" class="screen-mask">
+              <el-button type="primary" round @click="resumeRemotePlay">点击播放画面与声音</el-button>
+            </div>
+            <div class="screen-toolbar">
+              <el-button v-if="remoteHasAudio" size="small" :icon="Mute" @click="remoteMuted = !remoteMuted">
+                {{ remoteMuted ? '取消静音' : '静音' }}
+              </el-button>
+              <el-button size="small" :icon="FullScreen" @click="toggleRemoteFullscreen">全屏</el-button>
+            </div>
+          </div>
+          <div v-if="sharingSelf" class="screen-tile self">
+            <div class="screen-tag">
+              <span class="screen-live" />
+              我的屏幕（对方可见）
+            </div>
+            <video ref="localVideoEl" class="screen-video" autoplay playsinline muted />
+          </div>
+        </div>
       </div>
 
       <div class="transfer-grid">
@@ -1488,6 +1853,126 @@ onMounted(() => {
 .speed {
   color: var(--el-color-primary);
   font-size: 12px;
+}
+
+.screen-panel .screen-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.screen-head .head-hint {
+  margin-left: 0;
+}
+.screen-acts {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.screen-tip {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  border-left: 3px solid var(--el-color-warning);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+.screen-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 150px;
+  padding: 18px;
+  border: 1px dashed var(--card-border);
+  border-radius: 10px;
+  color: var(--el-text-color-placeholder);
+  text-align: center;
+}
+.screen-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+}
+.screen-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.screen-stage.dual {
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+.screen-tile {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b0d12;
+  border: 1px solid var(--card-border);
+}
+.screen-tile.self {
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, var(--card-border));
+}
+.screen-video {
+  display: block;
+  width: 100%;
+  max-height: 62vh;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #0b0d12;
+  cursor: pointer;
+}
+.screen-tile.self .screen-video {
+  cursor: default;
+}
+.screen-tag {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 20px);
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.screen-live {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex: none;
+}
+.screen-audio {
+  padding: 0 5px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.2);
+}
+.screen-toolbar {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.screen-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
 }
 
 .transfer-grid {

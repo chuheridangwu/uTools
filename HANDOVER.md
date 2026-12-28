@@ -1,6 +1,6 @@
 # HANDOVER 交接文档 · uTools 在线工具箱
 
-> 最后更新:**2026-12-22** · 代码基线见 `git log -1` · 工作区干净 · `type-check` 0 错误 · `build` 通过。
+> 最后更新:**2026-12-28** · 代码基线见 `git log -1` · `type-check` 0 错误 · `verify` 通过（本次改动尚未提交；工作区另有此前遗留的 `helper/本地助手.app/Contents/Info.plist` 修改与 `out1.pdf` 删除）。
 > **接手请先读第 0 节与第 5 节**,历史细节按需查第 8 节。
 
 ---
@@ -106,6 +106,14 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 > **2026-12-11 构建**:`index` 530.39KB(gzip 171.86KB)、`VideoToolkit` 40.26KB(gzip 14.17KB,懒加载,含本地引擎客户端);其余 chunk 与上表基本一致,`npm run verify` 5 项通过。
 
 ### 3.3 最近一次交付
+
+**2026-12-28 局域网文件直传支持屏幕共享(只看模式)**(`src/views/LanTransfer.vue`):
+- 复用传输用的 `RTCPeerConnection`:发起方建连时预置 `video` / `audio` `sendrecv` transceiver,接收方在 `setRemoteDescription` 后调用 `enableBidirectionalMedia()` 把单向改为双向(在线大厅与 6 位配对码两条路径都改),因此双方都能共享、不必重新协商 SDP。
+- 共享方点「共享屏幕」→ `getDisplayMedia({ video: 30fps, audio: true })`(不支持/拒绝 audio 时回退仅视频)→ `videoSender.replaceTrack(track)`、`contentHint = 'detail'`,有音轨时再 `audioSender.replaceTrack(audioTrack)`;停止/占用结束/断开时 `replaceTrack(null)` 并 `track.stop()`。开始/停止通过 DataChannel `{ t: 'screen', action: 'start' | 'stop', audio }` 通知对方(仅 `replaceTrack(null)` 后远端 `track.muted` 不一定及时更新);对端 `track` 的 `unmute`/`ended` 作为兜底。
+- 接收方把远端轨挂到 `<video autoplay playsinline>`:仅当对方确实带声音共享时才把音轨放进 `MediaStream`(否则「静音音轨 + `muted=false`」也会触发浏览器自动播放拦截,纯视频共享本应静默自动播放);带声音被拦截时显示「点击播放画面与声音」遮罩;支持静音/取消静音、全屏;双向同时共享时并排两个画面,本端显示静音预览。断开/通道关闭/离开页面时 `resetScreenShare()` 停止本地采集并清空远端状态。
+- 非安全上下文或手机浏览器没有 `getDisplayMedia` 时:共享按钮禁用并提示需要桌面浏览器 + HTTPS/localhost,但仍能观看对方画面。UI 明确标注「只看模式 · 对方只能看到画面,不能操作你的电脑」;远程操作需本机原生助手,不在本次范围。
+- 工具元数据(`config/tools.ts` 的 `lan-transfer` 描述/关键词)与 README 联网说明、已知限制同步更新。
+- **验证**:Headless Chrome 双页端到端(6 位配对码 + 在线大厅邀请/接受两条路径;无头 Chrome 拿不到 macOS 真实屏幕源,用 `canvas.captureStream` + 振荡器音轨注入 `getDisplayMedia` 验证整条链路):纯视频共享自动播放且无「含声音」/遮罩、带声音共享收到 `video:live + audio:live` 且出现遮罩并可点击恢复、静音切换、停止后双方清理、反向共享、双向同时共享、屏幕共享后文件/文本互传仍正常、断开连接后屏幕轨 `ended`;另验证无 `getDisplayMedia` 的页面按钮禁用+提示且仍能观看对方共享。真实 `getDisplayMedia` 选屏弹窗与系统屏幕录制权限需在真实桌面 Chrome 手动确认。`npm run type-check` 0 错误、`npm run verify` 通过(`LanTransfer` chunk 32.87KB / gzip 11.97KB,index 530.76KB)。
 
 **2026-12-22 本地媒体浏览器转码成品改存下载目录**:
 - `LocalMedia.vue` 走本机助手转码时不再传 `preview: true`，成品直接保存到系统下载目录（`OUTPUT_DIR`，命名 `<原名>-mp4.mp4`，重名自动加编号），播放仍通过 `/api/jobs/:id/stream` 从下载目录流式读取；播放器提示「已保存到下载目录：文件名」，弹窗说明同步更新。

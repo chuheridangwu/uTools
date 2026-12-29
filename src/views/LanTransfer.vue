@@ -44,6 +44,8 @@ interface Peer {
   name: string
   platform: string
   lastSeen: number
+  /** 本次页面会话标识：旧页面刷新时的迟到的 bye 不会误删新会话 */
+  sid?: string
 }
 
 interface QueueFile {
@@ -69,9 +71,41 @@ type Mode = 'lobby' | 'manual'
 /* ------------------------------ 身份 ------------------------------ */
 const COLORS = ['灰色', '橙色', '蓝色', '绿色', '粉色', '紫色', '白色', '金色', '银色', '红色', '青色', '黑色']
 const ANIMALS = ['松鼠', '刺猬', '小鹿', '兔子', '考拉', '海豚', '熊猫', '狐狸', '乌龟', '猫头鹰', '河马', '小猫', '柴犬', '水獭', '小熊']
-const myId = (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)).slice(0, 8)
-const myName = ref('')
+const IDENTITY_KEY = 'utools-lanx-identity-v1'
+const MODE_KEY = 'utools-lanx-mode-v1'
+const ROOM_KEY = 'utools-lanx-room-v1'
+
+function readSession(key: string): string {
+  try { return sessionStorage.getItem(key) ?? '' } catch { return '' }
+}
+function writeSession(key: string, value: string) {
+  try {
+    if (value) sessionStorage.setItem(key, value)
+    else sessionStorage.removeItem(key)
+  } catch { /* 隐私模式等禁用存储时忽略 */ }
+}
+
+interface SavedIdentity { id: string; name: string }
+function loadIdentity(): SavedIdentity | null {
+  try {
+    const parsed = JSON.parse(readSession(IDENTITY_KEY)) as Partial<SavedIdentity>
+    if (typeof parsed?.id === 'string' && parsed.id.length >= 6) {
+      return { id: parsed.id.slice(0, 24), name: typeof parsed.name === 'string' ? parsed.name : '' }
+    }
+  } catch { /* 忽略损坏的缓存 */ }
+  return null
+}
+const savedIdentity = loadIdentity()
+// 刷新页面后沿用同一身份：对端列表里不会残留旧条目，也仍能认得出是本机
+const myId = savedIdentity?.id || (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)).slice(0, 8)
+/** 每次加载页面都不同，用于区分同一身份的新旧 MQTT 连接（例如刷新前的页面） */
+const mySessionId = (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)).replace(/-/g, '').slice(0, 10)
+const myName = ref(savedIdentity?.name || '')
 const platform = platformLabel()
+
+function persistIdentity() {
+  writeSession(IDENTITY_KEY, JSON.stringify({ id: myId, name: myName.value } satisfies SavedIdentity))
+}
 
 function platformLabel(): string {
   const ua = navigator.userAgent
@@ -94,9 +128,8 @@ function uniquifyName(base: string): string {
 }
 
 /* ------------------------------ 状态 ------------------------------ */
-const mode = ref<Mode>('lobby')
+const mode = ref<Mode>(readSession(MODE_KEY) === 'manual' ? 'manual' : 'lobby')
 const lobbyState = ref<'connecting' | 'ok' | 'error'>('connecting')
-let lobbyJoined = false
 const peers = ref<Peer[]>([])
 
 /** 本页网址二维码:手机扫码直接打开 */
@@ -117,6 +150,11 @@ const pc = ref<RTCPeerConnection | null>(null)
 const channel = ref<RTCDataChannel | null>(null)
 const statusText = ref('')
 const debugNote = ref('')
+
+/** 连接代次：每次 teardown / 重新建连都会自增，旧连接/旧协商的异步回调据此失效 */
+let connEpoch = 0
+/** 当前对端设备 id（用于挂断通知、旧会话信令过滤） */
+let connectedPeerId = ''
 
 /** 发送/接收 */
 const sendQueue = ref<QueueFile[]>([])
@@ -151,9 +189,12 @@ let mqttClient: {
 } | null = null
 let presenceTimer: number | null = null
 let pruneTimer: number | null = null
+let hiReplyTimer: number | null = null
+let unmounted = false
 
 /** 信令重发:公共 MQTT 是尽力投递,跨网络/重连时消息会丢,靠重发兜底 */
 let inviteTimer: number | null = null
+let inviteTimeoutTimer: number | null = null
 let acceptTimer: number | null = null
 let offerTimer: number | null = null
 let lastOffer: RTCSessionDescriptionInit | null = null
@@ -161,6 +202,8 @@ let lastAnswer: RTCSessionDescriptionInit | null = null
 const pendingIce: RTCIceCandidateInit[] = []
 /** 刚拒绝过的设备,短时间内不再弹窗(避免重发的邀请反复打扰) */
 const rejectedAt = new Map<string, number>()
+/** 正在弹窗询问的邀请方 id：对方重发邀请时忽略，不能自动 reject */
+let inviteDialogFrom = ''
 
 function stopTimer(timer: number | null): null {
   if (timer) window.clearInterval(timer)
@@ -169,6 +212,7 @@ function stopTimer(timer: number | null): null {
 
 function stopSignalTimers() {
   inviteTimer = stopTimer(inviteTimer)
+  inviteTimeoutTimer = stopTimer(inviteTimeoutTimer)
   acceptTimer = stopTimer(acceptTimer)
   offerTimer = stopTimer(offerTimer)
 }
@@ -201,10 +245,15 @@ function stopNegotiateWatchdog() {
 }
 
 async function joinLobby() {
+  if (unmounted) return
   myName.value = myName.value || uniquifyName(randomName())
+  persistIdentity()
+  // 复用已有连接，避免重复创建 MQTT 客户端导致订阅/心跳泄漏
+  if (mqttClient) return
   lobbyState.value = 'connecting'
   try {
     const mqttMod = await import('mqtt')
+    if (unmounted || mqttClient) return
     const client = mqttMod.default.connect('wss://broker.emqx.io:8084/mqtt', {
       clientId: 'utools-lanx-' + myId,
       keepalive: 30,
@@ -213,14 +262,22 @@ async function joinLobby() {
     })
     mqttClient = client as unknown as typeof mqttClient
     client.on('connect', () => {
+      if (unmounted) return
       lobbyState.value = 'ok'
-      lobbyJoined = true
       client.subscribe([LOBBY_TOPIC, sigTopicOf(myId)], { qos: 1 })
       // 断线重连后补订阅当前配对角色的房间
       if (roomJoinedCode.value) client.subscribe(roomTopicOf(roomJoinedCode.value), { qos: 1 })
-      void announce(true)
+      void announce()
+      // 手动模式下刷新页面后自动回到上次所在房间
+      if (mode.value === 'manual' && !roomJoinedCode.value) {
+        const savedRoom = readSession(ROOM_KEY)
+        if (/^\d{6}$/.test(savedRoom)) void joinRoom(savedRoom)
+      }
     })
+    client.on('reconnect', () => { if (lobbyState.value === 'ok') lobbyState.value = 'connecting' })
+    client.on('close', () => { if (lobbyState.value === 'ok') lobbyState.value = 'connecting' })
     client.on('message', (topic, payload) => {
+      if (unmounted) return
       let msg: SignalMsg
       try { msg = JSON.parse(payload.toString()) as SignalMsg } catch { return }
       if (topic.startsWith(ROOM_PREFIX)) { void handleRoomSignal(msg); return }
@@ -233,19 +290,32 @@ async function joinLobby() {
       client.once('connect', () => resolve())
       setTimeout(() => resolve(), 8000)
     })
+    if (unmounted || !mqttClient) return
     if ((lobbyState.value as string) !== 'ok') lobbyState.value = 'error'
-    presenceTimer = window.setInterval(() => void announce(false), 2500)
+    if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
+    if (pruneTimer) { clearInterval(pruneTimer); pruneTimer = null }
+    presenceTimer = window.setInterval(() => void announce(), 2500)
     pruneTimer = window.setInterval(prunePeers, 4000)
   } catch {
     lobbyState.value = 'error'
   }
 }
 
-async function announce(restart: boolean) {
+async function announce() {
   if (!mqttClient || lobbyState.value !== 'ok') return
-  mqttClient.publish(LOBBY_TOPIC, JSON.stringify({ t: 'hi', id: myId, name: myName.value, platform, ts: Date.now() }))
-  // 重进大厅时清理旧在线(2 秒后本端的心跳会补齐)
-  if (restart) peers.value = []
+  mqttClient.publish(
+    LOBBY_TOPIC,
+    JSON.stringify({ t: 'hi', id: myId, sid: mySessionId, name: myName.value, platform, ts: Date.now() }),
+  )
+}
+
+/** 发现新设备后尽快回一条心跳，让对方不用等下一次 2.5s 广播就能看到本机 */
+function scheduleHiReply() {
+  if (hiReplyTimer) return
+  hiReplyTimer = window.setTimeout(() => {
+    hiReplyTimer = null
+    void announce()
+  }, 250)
 }
 
 function prunePeers() {
@@ -254,39 +324,66 @@ function prunePeers() {
 }
 
 function leaveLobby() {
-  try { mqttClient?.publish(LOBBY_TOPIC, JSON.stringify({ t: 'bye', id: myId })) } catch { /* noop */ }
+  try { mqttClient?.publish(LOBBY_TOPIC, JSON.stringify({ t: 'bye', id: myId, sid: mySessionId })) } catch { /* noop */ }
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   if (pruneTimer) { clearInterval(pruneTimer); pruneTimer = null }
+  hiReplyTimer = stopTimer(hiReplyTimer)
+  const client = mqttClient
+  mqttClient = null
+  if (client) {
+    // 先移除监听再结束，避免卸载后旧客户端的回调继续改写状态
+    try { (client as unknown as { removeAllListeners?: () => void }).removeAllListeners?.() } catch { /* noop */ }
+    try { client.end() } catch { /* noop */ }
+  }
 }
 
 function sig(to: string | null, msg: Record<string, unknown>) {
-  const payload = JSON.stringify({ ...msg, from: myId, fromName: myName.value, platform, to })
+  const payload = JSON.stringify({ ...msg, from: myId, fromName: myName.value, platform, sid: mySessionId, to })
   // 信令用 QoS 1,至少送达一次;重复消息由各分支自行去重
   mqttClient?.publish(to ? sigTopicOf(to) : LOBBY_TOPIC, payload, { qos: 1 })
 }
 
-interface SignalMsg { t: string; from: string; fromName: string; platform: string; to?: string; id?: string; name?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
+interface SignalMsg { t: string; from: string; fromName: string; platform: string; sid?: string; to?: string; id?: string; name?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
 
 async function handleSignal(msg: SignalMsg) {
   if (msg.t === 'hi') {
     if (msg.id === myId) return
+    const sid = msg.sid || ''
     const list = [...peers.value]
     const exist = list.find((p) => p.id === msg.id)
-    if (exist) exist.lastSeen = Date.now()
-    else {
+    if (exist) {
+      exist.lastSeen = Date.now()
+      const sidChanged = !!sid && !!exist.sid && exist.sid !== sid
+      if (sid) exist.sid = sid
+      if (msg.platform) exist.platform = msg.platform
+      // 同一设备换了页面会话(刷新/重开)：旧连接肯定已经不可用，清理后等用户重连
+      if (sidChanged && (connected.value || negotiating.value) && connectedPeerId === msg.id) {
+        handleRemoteDisconnect('对方已刷新或重连，请重新连接')
+      }
+    } else {
       // 重名不重复:自动加序号
       const key = msg.name || msg.id || '设备'
       const name = uniquifyName(key)
-      list.push({ id: msg.id || key, name, platform: msg.platform || '', lastSeen: Date.now() })
+      list.push({ id: msg.id || key, name, platform: msg.platform || '', lastSeen: Date.now(), sid })
+      scheduleHiReply()
     }
     peers.value = list.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
     return
   }
   if (msg.t === 'bye') {
+    const exist = peers.value.find((p) => p.id === msg.id)
+    // 旧页面会话迟到的 bye 不能把新页面从名单里删掉
+    if (exist && msg.sid && exist.sid && msg.sid !== exist.sid) return
     peers.value = peers.value.filter((p) => p.id !== msg.id)
     return
   }
   if (msg.to !== myId) return // 只处理点名给本端的信令
+
+  // 同一设备旧页面会话迟到的信令：忽略，避免干扰新连接
+  if (msg.from && msg.sid) {
+    const known = peers.value.find((p) => p.id === msg.from)
+    if (known?.sid && known.sid !== msg.sid) return
+  }
 
   // 正在用 6 位配对码时,忽略大厅里的邀请,避免弹窗打断
   if (msg.t === 'invite' && mode.value === 'manual') {
@@ -294,37 +391,51 @@ async function handleSignal(msg: SignalMsg) {
     return
   }
 
+  if (msg.t === 'hangup') {
+    if (msg.from !== connectedPeerId) return
+    handleRemoteDisconnect()
+    return
+  }
+
   if (msg.t === 'invite') {
     const fromId = msg.from || msg.id || ''
+    // 本端还停留在「已连接」但对端通道其实已关闭(例如对方刚断开又马上重连)：先清掉旧连接，才能接受新邀请
+    if (connected.value && !isConnectionAlive()) {
+      clearConnectionState()
+      statusText.value = '未连接'
+    }
+    // 正在弹窗询问同一个邀请方：对方重发的邀请直接忽略，绝不能自动 reject
+    if (inviteDialogFrom && inviteDialogFrom === fromId) return
     // 刚拒绝过的设备:直接回 reject,避免重发的邀请反复弹窗
     const rejectedTs = rejectedAt.get(fromId)
     if (rejectedTs && Date.now() - rejectedTs < 15000) {
       sig(fromId, { t: 'reject' })
       return
     }
-    // 重发的邀请:同一台设备已在配对 / 已接受,重发 accept 即可,不能误判为新邀请并拒绝
+    // 重发的邀请:同一台设备已接受/已弹窗确认过,重发 accept 即可,不能误判为新邀请并拒绝
     if (fromId && (incomingInvite.value?.id === fromId || (awaitingPeer.value?.id === fromId && !!pc.value))) {
       sig(fromId, { t: 'accept' })
       return
     }
     if (connected.value || busy.value || incomingInvite.value) {
-      sig(msg.from, { t: 'reject' })
+      sig(fromId, { t: 'reject' })
       return
     }
     busy.value = true
+    inviteDialogFrom = fromId
     try {
       await ElMessageBox.confirm(
         `${msg.fromName || '对方'}(${msg.platform || '未知设备'})请求与你建立直连传输,是否接受?`,
         '连接请求',
         { confirmButtonText: '接受', cancelButtonText: '拒绝', type: 'info', distinguishCancelAndClose: true },
       )
-      const inviterId = msg.from || msg.id || ''
       const inviterName = msg.fromName || '对方'
-      incomingInvite.value = { id: inviterId, name: inviterName, platform: msg.platform || '未知设备', lastSeen: Date.now() }
+      connectedPeerId = fromId
       peerName.value = inviterName
+      incomingInvite.value = { id: fromId, name: inviterName, platform: msg.platform || '未知设备', lastSeen: Date.now() }
       negotiating.value = true
       statusText.value = `正在与 ${inviterName} 建立直连…`
-      sig(msg.from, { t: 'accept' })
+      sig(fromId, { t: 'accept' })
       preparePeerConnection(false) // 接收方:等待 offer
       startNegotiateWatchdog()
       // 重复发送 accept,直到收到 offer / 连接建立,避免 accept 丢包导致双方互等
@@ -333,16 +444,17 @@ async function handleSignal(msg: SignalMsg) {
           acceptTimer = stopTimer(acceptTimer)
           return
         }
-        sig(inviterId, { t: 'accept' })
+        sig(fromId, { t: 'accept' })
       }, 3000)
     } catch (action) {
       if (action === 'cancel') {
         rejectedAt.set(fromId, Date.now())
-        sig(msg.from, { t: 'reject' })
+        sig(fromId, { t: 'reject' })
         ElMessage.info('已拒绝连接')
       }
       // close 什么都不做
     } finally {
+      if (inviteDialogFrom === fromId) inviteDialogFrom = ''
       busy.value = false
     }
     return
@@ -351,28 +463,36 @@ async function handleSignal(msg: SignalMsg) {
   if (msg.t === 'accept' && awaitingPeer.value) {
     // 对方接受了:发起端创建 offer(重复 accept 直接忽略,避免重建连接)
     inviteTimer = stopTimer(inviteTimer)
+    inviteTimeoutTimer = stopTimer(inviteTimeoutTimer)
     if (pc.value) return
     const target = awaitingPeer.value.id
     peerName.value = awaitingPeer.value.name
+    connectedPeerId = target
     negotiating.value = true
     statusText.value = `正在与 ${peerName.value} 建立直连…`
     preparePeerConnection(true)
     const p = pc.value!
-    const offer = await p.createOffer()
-    await p.setLocalDescription(offer)
-    // 等候选收集完成再发,让 SDP 自带 candidate,不依赖单独的 ICE 信令是否送达
-    await waitIceGather(p, 2500)
-    lastOffer = p.localDescription
-    sig(target, { t: 'offer', sdp: lastOffer })
-    startNegotiateWatchdog()
-    // offer 也重发:answer 丢失时还有机会恢复
-    offerTimer = window.setInterval(() => {
-      if (!lastOffer || connected.value) {
-        offerTimer = stopTimer(offerTimer)
-        return
-      }
+    const epoch = connEpoch
+    try {
+      const offer = await p.createOffer()
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      await p.setLocalDescription(offer)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      // 等候选收集完成再发,让 SDP 自带 candidate,不依赖单独的 ICE 信令是否送达
+      await waitIceGather(p, 2500)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      lastOffer = p.localDescription
       sig(target, { t: 'offer', sdp: lastOffer })
-    }, 4000)
+      startNegotiateWatchdog()
+      // offer 也重发:answer 丢失时还有机会恢复
+      offerTimer = window.setInterval(() => {
+        if (!lastOffer || connected.value) {
+          offerTimer = stopTimer(offerTimer)
+          return
+        }
+        sig(target, { t: 'offer', sdp: lastOffer })
+      }, 4000)
+    } catch { /* 协商失败交给看门狗或用户重试 */ }
     return
   }
 
@@ -386,7 +506,7 @@ async function handleSignal(msg: SignalMsg) {
     return
   }
 
-  if (msg.t === 'offer') {
+  if (msg.t === 'offer' && msg.sdp) {
     const p = pc.value
     if (!p) return
     acceptTimer = stopTimer(acceptTimer)
@@ -395,29 +515,39 @@ async function handleSignal(msg: SignalMsg) {
       sig(msg.from, { t: 'answer', sdp: lastAnswer })
       return
     }
-    await p.setRemoteDescription(msg.sdp!)
-    enableBidirectionalMedia(p)
-    await flushPendingIce(p)
-    const answer = await p.createAnswer()
-    await p.setLocalDescription(answer)
-    // 同样等候选收集完成,answer 自带 candidate
-    await waitIceGather(p, 2500)
-    lastAnswer = p.localDescription
-    sig(msg.from, { t: 'answer', sdp: lastAnswer })
+    const epoch = connEpoch
+    try {
+      await p.setRemoteDescription(msg.sdp)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      enableBidirectionalMedia(p)
+      await flushPendingIce(p)
+      const answer = await p.createAnswer()
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      await p.setLocalDescription(answer)
+      // 同样等候选收集完成,answer 自带 candidate
+      await waitIceGather(p, 2500)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      lastAnswer = p.localDescription
+      sig(msg.from, { t: 'answer', sdp: lastAnswer })
+    } catch { /* 等对方重发 offer */ }
     return
   }
 
-  if (msg.t === 'answer') {
+  if (msg.t === 'answer' && msg.sdp) {
     const p = pc.value
-    if (!p) return
-    if (p.signalingState !== 'have-local-offer') return
-    await p.setRemoteDescription(msg.sdp!)
-    await flushPendingIce(p)
-    offerTimer = stopTimer(offerTimer)
+    if (!p || p.signalingState !== 'have-local-offer') return
+    const epoch = connEpoch
+    try {
+      await p.setRemoteDescription(msg.sdp)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
+      await flushPendingIce(p)
+      offerTimer = stopTimer(offerTimer)
+    } catch { /* 忽略过期/重复的 answer */ }
     return
   }
 
   if (msg.t === 'ice' && msg.candidate) {
+    if (connectedPeerId && msg.from !== connectedPeerId) return
     const p = pc.value
     // 远端描述还没设好时先缓存,设好后再补加,避免候选被丢掉导致连不上
     if (!p || !p.remoteDescription) {
@@ -448,6 +578,7 @@ function connectTo(peer: Peer) {
   pendingIce.length = 0
   lastOffer = null
   lastAnswer = null
+  connectedPeerId = peer.id
   awaitingPeer.value = peer
   statusText.value = `正在等待 ${peer.name} 接受…`
   sig(peer.id, { t: 'invite' })
@@ -459,11 +590,14 @@ function connectTo(peer: Peer) {
     }
     sig(peer.id, { t: 'invite' })
   }, 4000)
-  // 30 秒未响应自动取消
-  setTimeout(() => {
-    if (awaitingPeer.value && !connected.value && !negotiating.value) {
+  // 30 秒未响应自动取消（绑定到这一次尝试：清理/新尝试时会被 stopSignalTimers 取消）
+  inviteTimeoutTimer = stopTimer(inviteTimeoutTimer)
+  inviteTimeoutTimer = window.setTimeout(() => {
+    inviteTimeoutTimer = null
+    if (awaitingPeer.value?.id === peer.id && !connected.value && !negotiating.value) {
       ElMessage.warning(`${peer.name} 未响应`)
       awaitingPeer.value = null
+      connectedPeerId = ''
       stopSignalTimers()
     }
   }, 30000)
@@ -478,29 +612,43 @@ function newPeer(): RTCPeerConnection {
       { urls: 'stun:stun.cloudflare.com:3478' },
     ],
   })
-  const note = () => { debugNote.value = `${p.iceConnectionState}/${p.connectionState}` }
-  note()
-  p.addEventListener('icegatheringstatechange', note)
-  p.addEventListener('iceconnectionstatechange', () => {
+  const isCurrent = () => p === pc.value
+  const note = () => { if (isCurrent()) debugNote.value = `${p.iceConnectionState}/${p.connectionState}` }
+  p.onicegatheringstatechange = note
+  p.oniceconnectionstatechange = () => {
+    if (!isCurrent()) return
     note()
-    // 跨网络时若双方都在对称 NAT / 公司网络下,没有 TURN 中继就会 failed
-    if (p.iceConnectionState === 'failed' && !connected.value) {
+    const st = p.iceConnectionState
+    if (st === 'failed') {
+      if (connected.value) {
+        // 已建立后底层 ICE 彻底失败：按断线处理，允许重新连接
+        handleRemoteDisconnect('连接已中断,请重新连接')
+        return
+      }
+      // 跨网络时若双方都在对称 NAT / 公司网络下,没有 TURN 中继就会 failed
       // 立即结束协商,让提示可见并允许重新发起
       stopNegotiateWatchdog()
       negotiating.value = false
       awaitingPeer.value = null
       incomingInvite.value = null
       if (mode.value === 'manual') resetPairing()
+      else teardown()
       statusText.value = mode.value === 'manual'
         ? '直连失败:当前网络可能无法穿透 NAT,建议同一 WiFi 或换一个网络重试'
         : '直连失败:当前网络可能需要 TURN 中继,建议同一 WiFi 或改用「配对码」'
       ElMessage.warning('WebRTC 直连失败,当前网络可能无法穿透 NAT')
     }
-  })
-  p.addEventListener('connectionstatechange', note)
-  p.ontrack = (e) => handleRemoteTrack(e.track)
+  }
+  p.onconnectionstatechange = () => {
+    if (!isCurrent()) return
+    note()
+    if (p.connectionState === 'failed' && connected.value) {
+      handleRemoteDisconnect('连接已中断,请重新连接')
+    }
+  }
+  p.ontrack = (e) => { if (isCurrent()) handleRemoteTrack(e.track) }
   p.onicecandidate = (e) => {
-    if (!e.candidate) return
+    if (!isCurrent() || !e.candidate) return
     if (mode.value === 'manual') {
       publishRoom({ t: 'ice', candidate: e.candidate })
       return
@@ -517,6 +665,7 @@ function newPeer(): RTCPeerConnection {
 function preparePeerConnection(asOfferer: boolean) {
   const p = newPeer()
   pc.value = p
+  debugNote.value = `${p.iceConnectionState}/${p.connectionState}`
   if (asOfferer) {
     // 预建音视频收发通道：之后屏幕共享只需 replaceTrack，不用重新协商 SDP
     p.addTransceiver('video', { direction: 'sendrecv' })
@@ -527,6 +676,7 @@ function preparePeerConnection(asOfferer: boolean) {
     bindChannel(ch)
   } else {
     p.ondatachannel = (e) => {
+      if (p !== pc.value) return
       const ch = e.channel
       ch.binaryType = 'arraybuffer'
       channel.value = ch
@@ -535,8 +685,21 @@ function preparePeerConnection(asOfferer: boolean) {
   }
 }
 
+/** 当前 PeerConnection 是否仍是正在使用的那一个（旧连接的异步回调直接忽略） */
+function isCurrentPc(p: RTCPeerConnection): boolean {
+  return pc.value === p
+}
+
+function isConnectionAlive(): boolean {
+  const p = pc.value
+  const ch = channel.value
+  if (!p || !ch || ch.readyState !== 'open') return false
+  return p.connectionState !== 'failed' && p.connectionState !== 'closed' && p.connectionState !== 'disconnected'
+}
+
 function bindChannel(ch: RTCDataChannel) {
   ch.onopen = () => {
+    if (ch !== channel.value) return
     connected.value = true
     negotiating.value = false
     stopNegotiateWatchdog()
@@ -547,34 +710,77 @@ function bindChannel(ch: RTCDataChannel) {
     statusText.value = peerName.value ? `已连接 · ${peerName.value}` : '已连接 · 可开始传输'
   }
   ch.onclose = () => {
+    // 旧连接的 DataChannel 回调不能影响新连接
+    if (ch !== channel.value) return
     if (!connected.value) return
-    connected.value = false
-    negotiating.value = false
-    stopNegotiateWatchdog()
-    stopSignalTimers()
-    stopSpeedTimer()
-    resetScreenShare()
-    sending = false
-    ackResolvers.clear()
-    // 手动模式下回到初始选择界面,避免旧配对码干扰下一轮
-    if (mode.value === 'manual') resetPairing()
-    statusText.value = '对方已断开连接'
-    ElMessage.warning('对方已断开连接')
+    handleRemoteDisconnect()
   }
-  ch.onmessage = (e) => handleData(e.data)
+  ch.onmessage = (e) => {
+    if (ch !== channel.value) return
+    handleData(e.data)
+  }
 }
 
 /* --------------------------- 断开 / 清理 --------------------------- */
+
+/** 只清理连接本身与传输中的临时状态（不动大厅列表、房间订阅） */
+function clearConnectionState() {
+  teardown()
+  stopSpeedTimer()
+  sending = false
+  ackResolvers.clear()
+  incomingInvite.value = null
+  awaitingPeer.value = null
+}
+
+/**
+ * 对端断开 / 通道关闭 / 连接彻底失效：清理本端连接并回到可重新连接的状态。
+ * 手动模式下保留房间，等待对方重新加入（对方刷新页面会自动回到房间）。
+ */
+function handleRemoteDisconnect(text = '对方已断开连接', notice = true) {
+  const wasConnected = connected.value
+  const hadSession = wasConnected || negotiating.value || !!pc.value || !!channel.value
+  if (!hadSession) return
+  const manual = mode.value === 'manual'
+  const code = roomJoinedCode.value
+  clearConnectionState()
+  if (manual && code) {
+    waitRoomPeerRejoin(text)
+  } else {
+    statusText.value = wasConnected ? text : '未连接'
+  }
+  if (wasConnected && notice) ElMessage.warning(text)
+}
+
 function teardown() {
+  connEpoch++
   stopSignalTimers()
   stopNegotiateWatchdog()
   negotiating.value = false
   pendingIce.length = 0
+  debugNote.value = ''
   resetScreenShare()
-  try { channel.value?.close() } catch { /* noop */ }
-  try { pc.value?.close() } catch { /* noop */ }
-  pc.value = null
+  const ch = channel.value
+  const p = pc.value
+  // 先摘掉引用和事件处理器，再关闭：旧连接的 onclose/ICE 事件不会污染下一次连接
   channel.value = null
+  pc.value = null
+  connectedPeerId = ''
+  if (ch) {
+    ch.onopen = null
+    ch.onclose = null
+    ch.onmessage = null
+    try { ch.close() } catch { /* noop */ }
+  }
+  if (p) {
+    p.onicegatheringstatechange = null
+    p.oniceconnectionstatechange = null
+    p.onconnectionstatechange = null
+    p.ontrack = null
+    p.onicecandidate = null
+    p.ondatachannel = null
+    try { p.close() } catch { /* noop */ }
+  }
   connected.value = false
   stopSpeedTimer()
   if (urls.size) {
@@ -583,8 +789,13 @@ function teardown() {
   }
 }
 
-function disconnect() {
-  leaveRoom()
+function disconnect(notifyPeer = true) {
+  if (notifyPeer && mode.value === 'lobby' && connectedPeerId &&
+      (connected.value || negotiating.value || awaitingPeer.value || incomingInvite.value || pc.value || channel.value)) {
+    // 主动挂断：让对端立刻清理，而不是等通道关闭事件（避免对方马上又发起邀请时被误拒）
+    sig(connectedPeerId, { t: 'hangup' })
+  }
+  leaveRoom(notifyPeer)
   teardown()
   sendQueue.value = []
   incomingFiles.value = []
@@ -602,8 +813,9 @@ function disconnect() {
 }
 
 onBeforeUnmount(() => {
-  leaveLobby()
+  unmounted = true
   disconnect()
+  leaveLobby()
 })
 
 /* --------------------------- 传输协议 --------------------------- *
@@ -835,6 +1047,8 @@ const roomTopicOf = (code: string) => ROOM_PREFIX + code
 const roomCode = ref('')
 const roomJoinedCode = ref('')
 const roomPeerId = ref('')
+/** 房间内对端设备的页面会话标识，用于识别对方刷新/重开 */
+let roomPeerSid = ''
 let roomTimer: number | null = null
 let roomOfferer = false
 let roomOffering = false
@@ -863,9 +1077,23 @@ function publishRoom(msg: Record<string, unknown>) {
   if (!mqttClient || !roomJoinedCode.value) return
   mqttClient.publish(
     roomTopicOf(roomJoinedCode.value),
-    JSON.stringify({ ...msg, from: myId, fromName: myName.value, platform }),
+    JSON.stringify({ ...msg, from: myId, fromName: myName.value, platform, sid: mySessionId }),
     { qos: 1 },
   )
+}
+
+/** 房间内定期广播 join + 重发 offer/answer，断线重连和丢包时靠它恢复 */
+function startRoomLoop() {
+  stopRoomTimer()
+  roomTimer = window.setInterval(() => {
+    if (connected.value) {
+      stopRoomTimer()
+      return
+    }
+    publishRoom({ t: 'join', id: myId, name: myName.value, platform })
+    if (roomOfferer && lastRoomOffer && !lastRoomAnswer) publishRoom({ t: 'offer', sdp: lastRoomOffer })
+    if (!roomOfferer && lastRoomAnswer) publishRoom({ t: 'answer', sdp: lastRoomAnswer })
+  }, 2500)
 }
 
 /** 生成并加入一个新房间 */
@@ -886,9 +1114,13 @@ async function joinRoom(code?: string) {
   }
   resetPairing()
   myName.value = myName.value || uniquifyName(randomName())
+  persistIdentity()
   roomCode.value = target
   roomJoinedCode.value = target
+  // 记住本次会话加入的房间：刷新页面后自动回到房间继续配对
+  writeSession(ROOM_KEY, target)
   roomPeerId.value = ''
+  roomPeerSid = ''
   roomOfferer = false
   lastRoomOffer = null
   lastRoomAnswer = null
@@ -898,17 +1130,7 @@ async function joinRoom(code?: string) {
   try { mqttClient.subscribe(roomTopicOf(target), { qos: 1 }) } catch { /* noop */ }
   publishRoom({ t: 'join', id: myId, name: myName.value, platform })
   startNegotiateWatchdog()
-  stopRoomTimer()
-  // 公共 MQTT 会丢消息:重复宣告 + 重发 offer/answer,直到数据通道打开
-  roomTimer = window.setInterval(() => {
-    if (connected.value) {
-      stopRoomTimer()
-      return
-    }
-    publishRoom({ t: 'join', id: myId, name: myName.value, platform })
-    if (roomOfferer && lastRoomOffer && !lastRoomAnswer) publishRoom({ t: 'offer', sdp: lastRoomOffer })
-    if (!roomOfferer && lastRoomAnswer) publishRoom({ t: 'answer', sdp: lastRoomAnswer })
-  }, 2500)
+  startRoomLoop()
 }
 
 async function sendRoomOffer() {
@@ -920,26 +1142,80 @@ async function sendRoomOffer() {
   }
   if (roomOffering) return
   roomOffering = true
+  const epoch = connEpoch
   try {
     const offer = await p.createOffer()
+    if (!isCurrentPc(p) || epoch !== connEpoch) return
     await p.setLocalDescription(offer)
+    if (!isCurrentPc(p) || epoch !== connEpoch) return
     await waitIceGather(p, 2500)
+    if (!isCurrentPc(p) || epoch !== connEpoch) return
     lastRoomOffer = p.localDescription
     publishRoom({ t: 'offer', sdp: lastRoomOffer })
   } catch { /* 等下一轮重发 */ } finally {
-    roomOffering = false
+    if (epoch === connEpoch) roomOffering = false
   }
+}
+
+/** 手动模式下对端意外掉线（刷新/断网）：保留房间，等对方重新加入后自动重建连接 */
+function waitRoomPeerRejoin(text = '对方已断开连接') {
+  const code = roomJoinedCode.value
+  if (!code) return
+  stopRoomTimer()
+  pendingIce.length = 0
+  roomPeerId.value = ''
+  roomPeerSid = ''
+  roomOfferer = false
+  roomOffering = false
+  roomAnswering = false
+  lastRoomOffer = null
+  lastRoomAnswer = null
+  peerName.value = '对方'
+  negotiating.value = true
+  statusText.value = `${text},正在等待对方重新加入房间 ${code}…`
+  publishRoom({ t: 'join', id: myId, name: myName.value, platform })
+  startRoomLoop()
 }
 
 async function handleRoomSignal(msg: SignalMsg) {
   if (msg.from === myId || !roomJoinedCode.value) return
 
+  if (msg.t === 'bye') {
+    // 对方主动断开/离开房间：回到初始界面，不再空等
+    if (roomPeerId.value && msg.from !== roomPeerId.value) return
+    const had = connected.value || negotiating.value || !!pc.value || !!channel.value
+    resetPairing(false)
+    if (had) {
+      statusText.value = '对方已断开连接'
+      ElMessage.warning('对方已断开连接')
+    }
+    return
+  }
+
+  // 同一设备换了页面会话（刷新/重开）：清掉旧连接，等它的 join 重新握手
+  if (roomPeerId.value && roomPeerId.value === msg.from && roomPeerSid && msg.sid && msg.sid !== roomPeerSid) {
+    if (msg.t !== 'join') return
+    teardown()
+    roomOfferer = false
+    roomOffering = false
+    roomAnswering = false
+    lastRoomOffer = null
+    lastRoomAnswer = null
+    pendingIce.length = 0
+    roomPeerId.value = ''
+    roomPeerSid = ''
+  }
+
   if (msg.t === 'join') {
     // 房间只容纳一对设备;已有对手时忽略后来者
-    if (roomPeerId.value && roomPeerId.value !== msg.from) return
+    if (roomPeerId.value && roomPeerId.value !== msg.from && (connected.value || negotiating.value || pc.value)) return
     if (!roomPeerId.value) {
       roomPeerId.value = msg.from
+      roomPeerSid = msg.sid || ''
+      connectedPeerId = msg.from
       if (msg.fromName) peerName.value = msg.fromName
+    } else if (msg.sid) {
+      roomPeerSid = msg.sid
     }
     if (myId < msg.from) {
       // 本端负责 offer
@@ -952,7 +1228,11 @@ async function handleRoomSignal(msg: SignalMsg) {
       roomOfferer = false
       prepareRoomPeer(false)
     }
-    if (!connected.value) statusText.value = `房间 ${roomJoinedCode.value} · 正在与 ${peerName.value} 建立直连…`
+    if (!connected.value) {
+      statusText.value = `房间 ${roomJoinedCode.value} · 正在与 ${peerName.value} 建立直连…`
+      // 注意：对方每 2.5s 重发 join，不能每次都重建定时器，否则本端计时器会被永久饿死
+      if (!roomTimer) startRoomLoop()
+    }
     return
   }
 
@@ -961,6 +1241,13 @@ async function handleRoomSignal(msg: SignalMsg) {
       roomOfferer = false
       prepareRoomPeer(false)
     }
+    // offer 可能早于对方的 join 到达：从 offer 里补上对端信息，状态栏/已连接栏才能显示昵称
+    if (!roomPeerId.value && msg.from) {
+      roomPeerId.value = msg.from
+      roomPeerSid = msg.sid || ''
+      connectedPeerId = msg.from
+    }
+    if (msg.fromName && (!peerName.value || peerName.value === '对方')) peerName.value = msg.fromName
     const p = pc.value
     if (!p) return
     // 重发的 offer:answer 已生成就直接回发,不再重复设置远端描述
@@ -970,18 +1257,22 @@ async function handleRoomSignal(msg: SignalMsg) {
     }
     if (roomAnswering) return
     roomAnswering = true
+    const epoch = connEpoch
     try {
       await p.setRemoteDescription(msg.sdp)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
       enableBidirectionalMedia(p)
       await flushPendingIce(p)
       const answer = await p.createAnswer()
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
       await p.setLocalDescription(answer)
       await waitIceGather(p, 2500)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
       lastRoomAnswer = p.localDescription
       publishRoom({ t: 'answer', sdp: lastRoomAnswer })
       statusText.value = `房间 ${roomJoinedCode.value} · 正在与 ${peerName.value} 建立直连…`
     } catch { /* offer 不完整时等重发 */ } finally {
-      roomAnswering = false
+      if (epoch === connEpoch) roomAnswering = false
     }
     return
   }
@@ -989,8 +1280,10 @@ async function handleRoomSignal(msg: SignalMsg) {
   if (msg.t === 'answer' && msg.sdp) {
     const p = pc.value
     if (!p || p.currentRemoteDescription) return
+    const epoch = connEpoch
     try {
       await p.setRemoteDescription(msg.sdp)
+      if (!isCurrentPc(p) || epoch !== connEpoch) return
       await flushPendingIce(p)
     } catch { /* 等重发 */ }
     return
@@ -1009,6 +1302,7 @@ async function handleRoomSignal(msg: SignalMsg) {
 function prepareRoomPeer(asOfferer: boolean) {
   const p = newPeer()
   pc.value = p
+  debugNote.value = `${p.iceConnectionState}/${p.connectionState}`
   if (asOfferer) {
     p.addTransceiver('video', { direction: 'sendrecv' })
     p.addTransceiver('audio', { direction: 'sendrecv' })
@@ -1018,6 +1312,7 @@ function prepareRoomPeer(asOfferer: boolean) {
     bindChannel(ch)
   } else {
     p.ondatachannel = (e) => {
+      if (p !== pc.value) return
       const ch = e.channel
       ch.binaryType = 'arraybuffer'
       channel.value = ch
@@ -1314,8 +1609,12 @@ watch(remoteMuted, (muted) => {
 })
 
 /** 离开房间(不关闭已有的 PeerConnection) */
-function leaveRoom() {
+function leaveRoom(notifyPeer = true) {
   stopRoomTimer()
+  if (notifyPeer && roomJoinedCode.value && roomPeerId.value) {
+    // 让仍在房间里的对端立刻知道本端离开，不用等通道关闭或超时
+    publishRoom({ t: 'bye' })
+  }
   roomOffering = false
   roomAnswering = false
   if (roomJoinedCode.value && mqttClient) {
@@ -1323,15 +1622,17 @@ function leaveRoom() {
   }
   roomJoinedCode.value = ''
   roomPeerId.value = ''
+  roomPeerSid = ''
   roomOfferer = false
   lastRoomOffer = null
   lastRoomAnswer = null
+  writeSession(ROOM_KEY, '')
 }
 
-function resetPairing() {
-  leaveRoom()
+function resetPairing(notifyPeer = true) {
+  leaveRoom(notifyPeer)
   pendingIce.length = 0
-  if (pc.value || channel.value) disconnect()
+  if (pc.value || channel.value) disconnect(false)
   else {
     negotiating.value = false
     statusText.value = '未连接'
@@ -1339,10 +1640,11 @@ function resetPairing() {
 }
 
 function switchMode(m: Mode) {
-  resetPairing()
   disconnect()
+  resetPairing()
   mode.value = m
-  if (m === 'lobby' && !lobbyJoined && lobbyState.value !== 'connecting') void joinLobby()
+  writeSession(MODE_KEY, m)
+  if (m === 'lobby' && !mqttClient) void joinLobby()
 }
 
 /** 本页网址二维码 */
@@ -1359,7 +1661,8 @@ async function renderQr(text: string, opts?: { width?: number; ec?: 'L' | 'M' })
 }
 
 onMounted(() => {
-  if (mode.value === 'lobby') void joinLobby()
+  // 两种模式都依赖公共 MQTT 信令：在线名单 / 配对码房间
+  void joinLobby()
   void renderQr(pageUrl.value, { width: 400, ec: 'M' }).then((qr) => { pageQr.value = qr })
 })
 
@@ -1489,12 +1792,12 @@ onMounted(() => {
           <el-icon class="spin"><Refresh /></el-icon>
           <span>{{ statusText }}{{ debugNote ? ` (${debugNote})` : '' }}</span>
           <el-button size="small" text :icon="CopyDocument" @click="copyText(roomJoinedCode)">复制号码</el-button>
-          <el-button size="small" text @click="resetPairing">取消</el-button>
+          <el-button size="small" text @click="resetPairing()">取消</el-button>
         </div>
 
         <div v-else class="status-row">
           <span class="status-text">{{ statusText }}{{ debugNote ? ' | ' + debugNote : '' }}</span>
-          <el-button size="small" text :icon="Refresh" @click="resetPairing">重置</el-button>
+          <el-button size="small" text :icon="Refresh" @click="resetPairing()">重置</el-button>
         </div>
       </div>
     </template>
@@ -1505,7 +1808,7 @@ onMounted(() => {
         <span class="ok-dot" />
         <span class="tag-ok">已连接 {{ peerName }}</span>
         <span v-if="speedText" class="speed">{{ speedText }}</span>
-        <el-button size="small" text :icon="Delete" @click="disconnect">断开</el-button>
+        <el-button size="small" text :icon="Delete" @click="disconnect()">断开</el-button>
       </div>
 
       <!-- 屏幕共享(只看) -->

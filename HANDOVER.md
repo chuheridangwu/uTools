@@ -107,6 +107,14 @@ npm run preview    # 预览产物(曾用 npx vite preview --port 5188)
 
 ### 3.3 最近一次交付
 
+**2026-12-29 局域网文件直传:断线重连与刷新后设备可见性修复**(`src/views/LanTransfer.vue`):
+- **身份持久化**:`sessionStorage` 保存 `{ id, name }`(`utools-lanx-identity-v1`),刷新页面沿用同一设备 id;每次加载另生成页面级 `sid`,所有 `hi`/`bye`/定向信令/房间消息都带 `sid`,用于识别对端刷新、丢弃旧页面迟到的消息。
+- **在线大厅**:`hi` 携带 `sid`,发现未知设备 `scheduleHiReply()` 250ms 防抖立即回应;MQTT 重连不再清空设备列表;`bye` 仅在 `sid` 匹配时生效;同 id 换 `sid`(对方刷新)且正在连接时立即清理旧连接并提示;主动断开先发 `hangup` 让对端马上复位。
+- **连接生命周期**:新增 `connEpoch` / `connectedPeerId` / `isCurrentPc()` / `isConnectionAlive()` / `clearConnectionState()` / `handleRemoteDisconnect()`;`teardown()` 先自增代次、置空并摘除 channel/PC 事件处理器再关闭,异步协商(accept / offer / answer / 房间信令)在 `await` 后校验代次;邀请弹窗等待期间忽略同一邀请方的 4s 重发(修复慢接受被自动拒绝)。
+- **6 位配对码房间**:`ROOM_KEY`/`MODE_KEY` 写入 `sessionStorage`,刷新后自动回到房间重连;主动断开/离开向房间发 `bye`,对端立即回初始界面;对方意外掉线保留房间等对方重新加入;`join` 的 `offer` 早到时可补全对端昵称;修复对端每 2.5s 重发 `join` 时重置本端房间定时器导致无法重发 offer 的问题。
+- **脱离页面**:`onBeforeUnmount` 发带 `sid` 的 `bye`、关 MQTT 并清理定时器。
+- **验证**:Headless Chrome 双页 E2E:慢接受(5.2s 后接受)仍成功;大厅连续多轮「断开后立即重连」(A/B 两侧交替)全部成功;大厅已连接时刷新任一端,对端列表仍显示原设备名且清理连接状态,刷新端重新连接成功(约 2s);空闲刷新后约 3s 互相可见;6 位配对码全新会话、已连接后切到手动模式、连接→断开双方回初始→重新加入、连接后刷新 A/B 自动回房间重连(约 4–6s)全部成功;控制台无报错。`npm run type-check` 0 错误、`npm run verify` 通过。
+
 **2026-12-28 局域网文件直传支持屏幕共享(只看模式)**(`src/views/LanTransfer.vue`):
 - 复用传输用的 `RTCPeerConnection`:发起方建连时预置 `video` / `audio` `sendrecv` transceiver,接收方在 `setRemoteDescription` 后调用 `enableBidirectionalMedia()` 把单向改为双向(在线大厅与 6 位配对码两条路径都改),因此双方都能共享、不必重新协商 SDP。
 - 共享方点「共享屏幕」→ `getDisplayMedia({ video: 30fps, audio: true })`(不支持/拒绝 audio 时回退仅视频)→ `videoSender.replaceTrack(track)`、`contentHint = 'detail'`,有音轨时再 `audioSender.replaceTrack(audioTrack)`;停止/占用结束/断开时 `replaceTrack(null)` 并 `track.stop()`。开始/停止通过 DataChannel `{ t: 'screen', action: 'start' | 'stop', audio }` 通知对方(仅 `replaceTrack(null)` 后远端 `track.muted` 不一定及时更新);对端 `track` 的 `unmute`/`ended` 作为兜底。
